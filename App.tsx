@@ -1,45 +1,46 @@
-/**
- * Sample React Native App
- * https://github.com/facebook/react-native
- *
- * @format
- */
-
-import { NewAppScreen } from '@react-native/new-app-screen';
-import { StatusBar, StyleSheet, useColorScheme, View } from 'react-native';
+import React from 'react';
+import { StatusBar } from 'react-native';
 import {
-  SafeAreaProvider,
-  useSafeAreaInsets,
-} from 'react-native-safe-area-context';
+  NavigationContainer,
+  DarkTheme,
+  type Theme,
+} from '@react-navigation/native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SessionProvider } from './src/SessionContext';
+import RootNavigator from './src/navigation/RootNavigator';
+import { flushPendingNavigation, navigationRef } from './src/navigation/navigationRef';
+import { ensureNotificationChannel } from './src/notifications';
+import { colors } from './src/theme';
 
-function App() {
-  const isDarkMode = useColorScheme() === 'dark';
+const navTheme: Theme = {
+  ...DarkTheme,
+  colors: {
+    ...DarkTheme.colors,
+    primary: colors.accent,
+    background: colors.bg,
+    card: colors.header,
+    text: colors.text,
+    border: colors.borderGlow,
+    notification: colors.accent,
+  },
+};
+
+export default function App() {
+  React.useEffect(() => {
+    ensureNotificationChannel().catch(() => {});
+  }, []);
 
   return (
     <SafeAreaProvider>
-      <StatusBar barStyle={isDarkMode ? 'light-content' : 'dark-content'} />
-      <AppContent />
+      <SessionProvider>
+        <StatusBar barStyle="light-content" />
+        <NavigationContainer
+          ref={navigationRef}
+          theme={navTheme}
+          onReady={flushPendingNavigation}>
+          <RootNavigator />
+        </NavigationContainer>
+      </SessionProvider>
     </SafeAreaProvider>
   );
 }
-
-function AppContent() {
-  const safeAreaInsets = useSafeAreaInsets();
-
-  return (
-    <View style={styles.container}>
-      <NewAppScreen
-        templateFileName="App.tsx"
-        safeAreaInsets={safeAreaInsets}
-      />
-    </View>
-  );
-}
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-});
-
-export default App;

@@ -14,14 +14,17 @@ class MainApplication : Application(), ReactApplication {
       context = applicationContext,
       packageList =
         PackageList(this).packages.apply {
-          // Packages that cannot be autolinked yet can be added manually here, for example:
-          // add(MyReactNativePackage())
+          // Notification channel + foreground posting live in the app itself.
+          add(LivonNotificationsPackage())
         },
     )
   }
 
   override fun onCreate() {
     super.onCreate()
+    // Create the FCM notification channel before React Native starts, so a
+    // push that arrives moments after launch is never dropped by Android.
+    LivonNotifications.ensureChannel(applicationContext)
     loadReactNative(this)
   }
 }

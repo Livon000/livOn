@@ -1,0 +1,6 @@
+<resources>
+    <color name="livonBackground">#05070D</color>
+    <color name="livonHeader">#070B14</color>
+    <!-- Accent used to tint push notifications (matches the app's cyan) -->
+    <color name="notification_accent">#00E5FF</color>
+</resources>

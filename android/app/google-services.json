@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "312605292059",
+    "project_id": "livon-21f23",
+    "storage_bucket": "livon-21f23.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:312605292059:android:5891db875a423f6ec6aabe",
+        "android_client_info": {
+          "package_name": "com.livon"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAUtFphcQbyHpfljfRJJgQTDwn9ys3vabA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
