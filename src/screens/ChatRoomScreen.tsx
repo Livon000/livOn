@@ -265,6 +265,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
             style={styles.input}
             value={draft}
             onChangeText={onDraftChange}
+            onFocus={() => setTimeout(scrollToLatest, 300)}
             placeholder="Message"
             placeholderTextColor={colors.subtext}
             multiline
