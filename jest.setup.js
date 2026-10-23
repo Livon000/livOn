@@ -66,3 +66,9 @@ jest.mock('@supabase/supabase-js', () => {
     })),
   };
 });
+
+// react-native-linear-gradient renders a native view; Jest has no native side.
+jest.mock('react-native-linear-gradient', () => {
+  const { View } = require('react-native');
+  return { __esModule: true, default: View };
+});

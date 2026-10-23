@@ -47,6 +47,21 @@ export const gradients = {
   // Used by the header/auth screens for a subtle atmospheric wash.
   header: ['#070B14', '#0A1526', '#070B14'],
   accent: ['#00E5FF', '#22D3EE'],
+
+  // Message bubbles — light at the top edge, deep at the bottom, so the eye
+  // reads a lit surface rather than a flat fill.
+  bubbleMine: ['#12557F', '#0B3352', '#0A2E4A'],
+  bubbleTheirs: ['#17243C', '#101A2C', '#0B1220'],
+
+  // "Frosted glass" surfaces. Not a real blur — the panels are translucent and
+  // the content scrolls underneath, which reads the same over a dark theme at
+  // a fraction of the cost.
+  glassHeader: ['rgba(10, 17, 30, 0.97)', 'rgba(5, 7, 13, 0.90)'],
+  glassBar: ['rgba(5, 7, 13, 0.0)', 'rgba(5, 7, 13, 0.88)', 'rgba(5, 7, 13, 0.99)'],
+  glassPanel: ['rgba(24, 36, 58, 0.80)', 'rgba(14, 22, 38, 0.65)'],
+
+  // Accent button.
+  cta: ['#22D3EE', '#00B8D4'],
 };
 
 export function initials(name?: string, phone?: string) {

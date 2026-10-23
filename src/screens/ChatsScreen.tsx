@@ -8,11 +8,13 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import LinearGradient from 'react-native-linear-gradient';
 import { useFocusEffect } from '@react-navigation/native';
 import { useSession } from '../SessionContext';
 import { useChatStore } from '../chatStore';
 import { Avatar, StatusDot } from '../ui';
-import { colors, formatListTime, glow } from '../theme';
+import { haptic } from '../haptics';
+import { colors, formatListTime, glow, gradients } from '../theme';
 import { subscribeToAllMessages, type RealtimeMessage } from '../socket';
 import type { ChatSummary } from '../api';
 
@@ -84,9 +86,10 @@ export default function ChatsScreen({ navigation }: any) {
       <TouchableOpacity
         style={styles.row}
         activeOpacity={0.7}
-        onPress={() =>
-          navigation.navigate('ChatRoom', { chatId: item.id, peer: item.user })
-        }>
+        onPress={() => {
+          haptic('light');
+          navigation.navigate('ChatRoom', { chatId: item.id, peer: item.user });
+        }}>
         <Avatar user={item.user} size={52} />
         <View style={styles.rowBody}>
           <View style={styles.rowTop}>
@@ -121,10 +124,14 @@ export default function ChatsScreen({ navigation }: any) {
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
-      <View style={styles.header}>
+      <LinearGradient
+        colors={gradients.glassHeader}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 0, y: 1 }}
+        style={styles.header}>
         <Text style={styles.headerTitle}>livOn</Text>
         <StatusDot on={connected} />
-      </View>
+      </LinearGradient>
       <FlatList
         data={chats}
         keyExtractor={c => c.id}
@@ -150,14 +157,14 @@ export default function ChatsScreen({ navigation }: any) {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.bg },
   header: {
-    backgroundColor: colors.header,
     paddingHorizontal: 18,
     paddingVertical: 14,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     borderBottomWidth: 1,
-    borderBottomColor: colors.borderGlow,
+    borderBottomColor: 'rgba(0, 229, 255, 0.32)',
+    ...glow(colors.glow, 14, 0.28),
   },
   headerTitle: {
     color: colors.accent,

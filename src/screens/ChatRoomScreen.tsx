@@ -9,12 +9,14 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import LinearGradient from 'react-native-linear-gradient';
 import { useSession } from '../SessionContext';
 import { useChatStore } from '../chatStore';
 import { Avatar } from '../ui';
 import { TypewriterText } from '../components/TypewriterText';
-import { colors, formatDayDivider, formatTime, glow } from '../theme';
+import { haptic } from '../haptics';
+import { colors, formatDayDivider, formatTime, gradients, glow } from '../theme';
 import { sendMessage, markRead, sendTyping, subscribeToChat } from '../socket';
 import type { Message, User } from '../api';
 
@@ -37,6 +39,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
   const [draft, setDraft] = useState('');
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const listRef = useRef<FlatList<Message>>(null);
+  const insets = useSafeAreaInsets();
 
   /**
    * Ids of incoming messages that arrived live and should type themselves out.
@@ -45,6 +48,19 @@ export default function ChatRoomScreen({ route, navigation }: any) {
    */
   const [typingIds, setTypingIds] = useState<Set<string>>(new Set());
   const knownIds = useRef<Set<string>>(new Set());
+
+  /** Height of the floating composer, reserved at the end of the message list. */
+  const bottomInset = insets.bottom;
+  const composerSpace = 104 + bottomInset;
+
+  /**
+   * Scroll to the newest message. The list is loaded asynchronously, so this
+   * runs twice: once when the content size changes and once a moment later,
+   * after the newest row has been laid out.
+   */
+  const scrollToLatest = () => {
+    listRef.current?.scrollToEnd({ animated: false });
+  };
 
   const markAnimated = (id: string) => {
     setTypingIds(prev => {
@@ -101,6 +117,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
   const onSend = async () => {
     const text = draft.trim();
     if (!text) return;
+    haptic('medium');
     setDraft('');
     sendTyping(chatId, false);
 
@@ -158,7 +175,11 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           </View>
         ) : null}
         <View style={[styles.bubbleRow, mine ? styles.rowRight : styles.rowLeft]}>
-          <View style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleTheirs]}>
+          <LinearGradient
+            colors={mine ? gradients.bubbleMine : gradients.bubbleTheirs}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 0, y: 1 }}
+            style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleTheirs]}>
             {animate ? (
               <TypewriterText
                 text={item.text}
@@ -173,7 +194,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
               <Text style={styles.metaTime}>{formatTime(item.createdAt)}</Text>
               {mine ? <Ticks msg={item} /> : null}
             </View>
-          </View>
+          </LinearGradient>
         </View>
       </>
     );
@@ -183,13 +204,20 @@ export default function ChatRoomScreen({ route, navigation }: any) {
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
-      <View style={styles.header}>
+      <LinearGradient
+        colors={gradients.glassHeader}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 0, y: 1 }}
+        style={styles.header}>
         <TouchableOpacity onPress={() => navigation.goBack()} style={styles.back}>
           <Text style={styles.backText}>‹</Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={styles.headerBody}
-          onPress={() => navigation.navigate('ContactProfile', { user: peer })}>
+          onPress={() => {
+            haptic('light');
+            navigation.navigate('ContactProfile', { user: peer });
+          }}>
           <Avatar user={peer} size={38} />
           <View style={styles.headerText}>
             <Text style={styles.headerTitle} numberOfLines={1}>
@@ -204,7 +232,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
             )}
           </View>
         </TouchableOpacity>
-      </View>
+      </LinearGradient>
 
       <KeyboardAvoidingView
         style={styles.flex}
@@ -217,9 +245,22 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           keyExtractor={m => m.id}
           renderItem={renderMessage}
           contentContainerStyle={styles.listContent}
-          onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
+          keyboardDismissMode="on-drag"
+          ListFooterComponent={<View style={{ height: composerSpace }} />}
+          onContentSizeChange={() => {
+            scrollToLatest();
+            setTimeout(scrollToLatest, 120);
+          }}
         />
-        <View style={styles.composer}>
+        {/* Floating glass composer: the translucent bar fades out at its top
+            edge so messages scroll underneath it instead of stopping above it. */}
+        <LinearGradient
+          colors={gradients.glassBar}
+          locations={[0, 0.55, 1]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 0, y: 1 }}
+          style={[styles.composer, { paddingBottom: 10 + bottomInset }]}
+          pointerEvents="box-none">
           <TextInput
             style={styles.input}
             value={draft}
@@ -229,13 +270,19 @@ export default function ChatRoomScreen({ route, navigation }: any) {
             multiline
           />
           <TouchableOpacity
-            style={[styles.send, !draft.trim() && styles.sendDisabled]}
+            style={[styles.sendWrap, !draft.trim() && styles.sendDisabled]}
             onPress={onSend}
             disabled={!draft.trim()}
             activeOpacity={0.85}>
-            <Text style={styles.sendIcon}>➤</Text>
+            <LinearGradient
+              colors={gradients.cta}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={styles.send}>
+              <Text style={styles.sendIcon}>➤</Text>
+            </LinearGradient>
           </TouchableOpacity>
-        </View>
+        </LinearGradient>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -245,13 +292,13 @@ const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.bg },
   flex: { flex: 1 },
   header: {
-    backgroundColor: colors.header,
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 8,
     paddingRight: 14,
     borderBottomWidth: 1,
-    borderBottomColor: colors.borderGlow,
+    borderBottomColor: 'rgba(0, 229, 255, 0.32)',
+    ...glow(colors.glow, 14, 0.28),
   },
   back: { paddingHorizontal: 12, paddingVertical: 6 },
   backText: { color: colors.accent, fontSize: 30, lineHeight: 30, textShadowColor: colors.accent, textShadowRadius: 10 },
@@ -259,7 +306,11 @@ const styles = StyleSheet.create({
   headerText: { marginLeft: 10, flex: 1 },
   headerTitle: { color: colors.text, fontSize: 17, fontWeight: '700', letterSpacing: 0.3 },
   headerSub: { color: colors.accent, fontSize: 12, marginTop: 1, letterSpacing: 0.5 },
-  listContent: { paddingVertical: 10, paddingHorizontal: 8 },
+  listContent: {
+    flexGrow: 1,
+    paddingTop: 10,
+    paddingHorizontal: 8,
+  },
   bubbleRow: { flexDirection: 'row', marginVertical: 3 },
   rowLeft: { justifyContent: 'flex-start' },
   rowRight: { justifyContent: 'flex-end' },
@@ -272,13 +323,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   bubbleMine: {
-    backgroundColor: colors.outgoing,
-    borderColor: colors.accentDim,
+    borderColor: 'rgba(0, 229, 255, 0.45)',
     borderTopRightRadius: 3,
     ...glow(colors.glow, 10, 0.35),
   },
   bubbleTheirs: {
-    backgroundColor: colors.incoming,
     borderColor: colors.borderGlow,
     borderTopLeftRadius: 3,
   },
@@ -298,18 +347,20 @@ const styles = StyleSheet.create({
   },
   dividerText: { color: colors.accent, fontSize: 10, fontWeight: '700', letterSpacing: 2 },
   composer: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
     flexDirection: 'row',
     alignItems: 'flex-end',
-    padding: 8,
-    backgroundColor: colors.bg,
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
+    paddingHorizontal: 8,
+    paddingTop: 18,
   },
   input: {
     flex: 1,
-    backgroundColor: colors.panel,
+    backgroundColor: 'rgba(19, 30, 51, 0.72)',
     borderWidth: 1,
-    borderColor: colors.borderGlow,
+    borderColor: 'rgba(0, 229, 255, 0.28)',
     borderRadius: 22,
     paddingHorizontal: 16,
     paddingTop: 10,
@@ -318,16 +369,14 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: colors.text,
   },
+  sendWrap: { marginLeft: 8, borderRadius: 23, ...glow(colors.accent, 14, 0.8) },
   send: {
     width: 46,
     height: 46,
     borderRadius: 23,
-    backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
-    marginLeft: 8,
-    ...glow(colors.accent, 14, 0.8),
   },
-  sendDisabled: { opacity: 0.3, shadowOpacity: 0 },
+  sendDisabled: { opacity: 0.3, shadowOpacity: 0, elevation: 0 },
   sendIcon: { color: colors.bg, fontSize: 18, fontWeight: '800' },
 });

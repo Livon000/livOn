@@ -8,6 +8,10 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.view.HapticFeedbackConstants
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -99,6 +103,57 @@ class LivonNotificationsModule(private val reactContext: ReactApplicationContext
       manager.notify(id.hashCode(), builder.build())
     } catch (e: Exception) {
       // best effort
+    }
+  }
+
+  /**
+   * Fires a short haptic tick.
+   *
+   * React Native has no haptics API. Rather than pull in another dependency we
+   * use the platform's own effect engine: [View.performHapticFeedback] plays a
+   * tuned effect (and respects the user's touch-feedback setting). It needs an
+   * attached view, so when the activity is gone we fall back to a 12 ms
+   * vibration.
+   *
+   * @param style one of "light", "medium", "heavy", "success", "error"
+   */
+  @ReactMethod
+  fun haptic(style: String) {
+    try {
+      val effect =
+          when (style) {
+            "medium" -> HapticFeedbackConstants.CONTEXT_CLICK
+            "heavy" -> HapticFeedbackConstants.LONG_PRESS
+            "success" ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                    HapticFeedbackConstants.CONFIRM
+                else HapticFeedbackConstants.CONTEXT_CLICK
+            "error" ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+                    HapticFeedbackConstants.REJECT
+                else HapticFeedbackConstants.LONG_PRESS
+            else -> HapticFeedbackConstants.KEYBOARD_TAP
+          }
+
+      val view = reactContext.currentActivity?.window?.decorView
+      if (view != null && view.performHapticFeedback(effect)) return
+
+      val vibrator =
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (reactContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager)
+                .defaultVibrator
+          } else {
+            @Suppress("DEPRECATION")
+            reactContext.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+          }
+      if (!vibrator.hasVibrator()) return
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        vibrator.vibrate(VibrationEffect.createOneShot(12, VibrationEffect.DEFAULT_AMPLITUDE))
+      } else {
+        @Suppress("DEPRECATION") vibrator.vibrate(12)
+      }
+    } catch (e: Exception) {
+      // Haptics are decorative — never let them break a send.
     }
   }
 
