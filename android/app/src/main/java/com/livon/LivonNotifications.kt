@@ -1,5 +1,6 @@
 package com.livon
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
@@ -19,12 +20,12 @@ object LivonNotifications {
   const val CHANNEL_ID = "messages"
 
   /** User-visible channel name shown in Android settings. */
-  const val CHANNEL_NAME = "livOn messages"
+  const val CHANNEL_NAME = "LivOn Messages"
 
   /** NotificationManager.IMPORTANCE_HIGH — shows a heads-up banner like WhatsApp. */
   const val IMPORTANCE_HIGH = 4
 
-  /** Accent colour used to tint the notification (matches the app's cyan accent). */
+  /** Accent colour used to tint the notification (neon cyan). */
   const val COLOR = 0xFF00E5FF.toInt()
 
   /** Deep link used when a foreground notification is tapped. */
@@ -55,10 +56,13 @@ object LivonNotifications {
 
       val channel =
           NotificationChannel(CHANNEL_ID, CHANNEL_NAME, IMPORTANCE_HIGH).apply {
-            description = "New livOn messages"
+            description = "Instant messages with holographic alerts"
             enableVibration(true)
+            vibrationPattern = longArrayOf(0, 40, 60, 40)
             enableLights(true)
+            lightColor = COLOR
             setShowBadge(true)
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
           }
       manager.createNotificationChannel(channel)
     } catch (e: Exception) {

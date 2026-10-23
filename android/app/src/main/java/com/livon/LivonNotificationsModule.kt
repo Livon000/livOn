@@ -88,15 +88,44 @@ class LivonNotificationsModule(private val reactContext: ReactApplicationContext
             @Suppress("DEPRECATION") Notification.Builder(reactContext)
           }
 
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val person = android.app.Person.Builder()
+            .setName(title)
+            .setIcon(android.graphics.drawable.Icon.createWithResource(reactContext, R.drawable.ic_notification_large))
+            .build()
+        val messagingStyle = Notification.MessagingStyle(person)
+            .setConversationTitle("Livon")
+            .addMessage(body, System.currentTimeMillis(), person)
+        builder
+            .setStyle(messagingStyle)
+            .setContentTitle(title)
+            .setContentText(body)
+      } else {
+        builder
+            .setContentTitle(title)
+            .setContentText(body)
+            .setLargeIcon(
+                android.graphics.BitmapFactory.decodeResource(
+                    reactContext.resources, R.drawable.ic_notification_large))
+            .setStyle(
+                Notification.BigTextStyle()
+                    .bigText(body)
+            )
+      }
+
       builder
-          .setContentTitle(title)
-          .setContentText(body)
-          .setStyle(Notification.BigTextStyle().bigText(body))
           .setSmallIcon(R.drawable.ic_notification)
           .setColor(LivonNotifications.COLOR)
+          .setColorized(true)
           .setCategory(Notification.CATEGORY_MESSAGE)
           .setAutoCancel(true)
           .setContentIntent(pendingIntent)
+          .setPriority(Notification.PRIORITY_HIGH)
+          .setVibrate(longArrayOf(0, 30, 50, 30, 50))
+          .setLights(LivonNotifications.COLOR, 1200, 800)
+          .setVisibility(Notification.VISIBILITY_PRIVATE)
+          .setDefaults(0)
+          .setOnlyAlertOnce(false)
 
       val manager =
           reactContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
