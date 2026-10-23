@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Animated,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -48,6 +49,47 @@ export default function ChatRoomScreen({ route, navigation }: any) {
    */
   const [typingIds, setTypingIds] = useState<Set<string>>(new Set());
   const knownIds = useRef<Set<string>>(new Set());
+
+  /**
+   * Send button feedback. The composer floats over the list, so the button has
+   * no hover state to lean on — a press shrinks it slightly and nudges the
+   * chevrons forward, which reads as the same "the control noticed you" cue.
+   */
+  const sendScale = useRef(new Animated.Value(1)).current;
+  const chevronShift = useRef(new Animated.Value(0)).current;
+  const [sendPressed, setSendPressed] = useState(false);
+
+  const sendPressIn = () => {
+    setSendPressed(true);
+    Animated.spring(sendScale, {
+      toValue: 0.9,
+      useNativeDriver: true,
+      speed: 40,
+      bounciness: 0,
+    }).start();
+    Animated.spring(chevronShift, {
+      toValue: 3,
+      useNativeDriver: true,
+      speed: 40,
+      bounciness: 0,
+    }).start();
+  };
+
+  const sendPressOut = () => {
+    setSendPressed(false);
+    Animated.spring(sendScale, {
+      toValue: 1,
+      useNativeDriver: true,
+      speed: 18,
+      bounciness: 9,
+    }).start();
+    Animated.spring(chevronShift, {
+      toValue: 0,
+      useNativeDriver: true,
+      speed: 18,
+      bounciness: 9,
+    }).start();
+  };
 
   /** Height of the floating composer, reserved at the end of the message list. */
   const bottomInset = insets.bottom;
@@ -271,17 +313,33 @@ export default function ChatRoomScreen({ route, navigation }: any) {
             multiline
           />
           <TouchableOpacity
-            style={[styles.sendWrap, !draft.trim() && styles.sendDisabled]}
+            style={[
+              styles.sendWrap,
+              !draft.trim() && styles.sendDisabled,
+              sendPressed && draft.trim() && styles.sendWrapHot,
+            ]}
             onPress={onSend}
+            onPressIn={sendPressIn}
+            onPressOut={sendPressOut}
             disabled={!draft.trim()}
-            activeOpacity={0.85}>
-            <LinearGradient
-              colors={gradients.cta}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 1 }}
-              style={styles.send}>
-              <Text style={styles.sendIcon}>➤</Text>
-            </LinearGradient>
+            activeOpacity={1}>
+            <Animated.View style={{ transform: [{ scale: sendScale }] }}>
+              <LinearGradient
+                colors={gradients.cta}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 1 }}
+                style={styles.send}>
+                <Animated.View
+                  style={[
+                    styles.chevrons,
+                    { transform: [{ translateX: chevronShift }, { scaleX: 1.25 }] },
+                  ]}>
+                  <Text style={[styles.chevron, styles.chevronTrail]}>›</Text>
+                  <Text style={[styles.chevron, styles.chevronMid]}>›</Text>
+                  <Text style={styles.chevron}>›</Text>
+                </Animated.View>
+              </LinearGradient>
+            </Animated.View>
           </TouchableOpacity>
         </LinearGradient>
       </KeyboardAvoidingView>
@@ -371,6 +429,7 @@ const styles = StyleSheet.create({
     color: colors.text,
   },
   sendWrap: { marginLeft: 8, borderRadius: 23, ...glow(colors.accent, 14, 0.8) },
+  sendWrapHot: { ...glow(colors.accent, 20, 1) },
   send: {
     width: 46,
     height: 46,
@@ -379,5 +438,23 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   sendDisabled: { opacity: 0.3, shadowOpacity: 0, elevation: 0 },
-  sendIcon: { color: colors.bg, fontSize: 18, fontWeight: '800' },
+  // Three chevrons read as forward motion; the trail fades so the eye lands on
+  // the leading arrow. Tucked tight with negative letter spacing.
+  chevrons: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    // The › glyph sits low inside its line box, so pull the row up to put the
+    // ink — not the text box — dead centre of the circle.
+    marginTop: -8,
+  },
+  chevron: {
+    color: colors.bg,
+    fontSize: 48,
+    lineHeight: 52,
+    fontWeight: '900',
+    letterSpacing: -6,
+    includeFontPadding: false,
+  },
+  chevronMid: { opacity: 0.72 },
+  chevronTrail: { opacity: 0.45 },
 });
