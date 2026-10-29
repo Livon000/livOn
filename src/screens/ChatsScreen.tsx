@@ -51,7 +51,7 @@ export default function ChatsScreen({ navigation }: any) {
           useChatStore.setState(state => ({
             chats: state.chats.map(c =>
               c.id === m.chatId
-                ? { ...c, lastMessage: { id: m.id, text: m.text, senderId: m.senderId, createdAt: m.createdAt } }
+                ? { ...c, lastMessage: { id: m.id, text: m.text, senderId: m.senderId, createdAt: m.createdAt, kind: m.kind } }
                 : c
             ),
           }));
@@ -79,7 +79,9 @@ export default function ChatsScreen({ navigation }: any) {
     const preview = isTyping
       ? 'typing…'
       : item.lastMessage
-      ? item.lastMessage.text
+      ? item.lastMessage.kind === 'voice'
+        ? '🎤 Voice message'
+        : item.lastMessage.text
       : 'Say hello 👋';
     const title = item.user.name?.trim() || item.user.email || item.user.phone;
     return (

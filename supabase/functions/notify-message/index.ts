@@ -17,9 +17,17 @@ type WebhookPayload = {
     chat_id: string;
     sender_id: string;
     text: string;
+    kind?: 'text' | 'voice';
+    audio_duration_ms?: number | null;
     created_at: string;
   };
 };
+
+/** 73000 -> "1:13". */
+function formatDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
 
 // ---------------------------------------------------------------------------
 // Google OAuth: turn the service account into an access token for FCM.
@@ -128,7 +136,14 @@ Deno.serve(async req => {
     const sa = JSON.parse(Deno.env.get('FCM_SERVICE_ACCOUNT')!);
     const accessToken = await getAccessToken(sa);
 
-    const body = msg.text.length > 120 ? `${msg.text.slice(0, 120)}…` : msg.text;
+    // Voice notes have no text body — describe them instead of pushing an
+    // empty notification.
+    const body =
+      msg.kind === 'voice'
+        ? `🎤 Voice message · ${formatDuration(msg.audio_duration_ms ?? 0)}`
+        : msg.text.length > 120
+        ? `${msg.text.slice(0, 120)}…`
+        : msg.text;
 
     const results = await Promise.all(
       tokens.map(async ({ token, platform }) => {

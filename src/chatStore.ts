@@ -32,6 +32,7 @@ const upsertChatFromMessage = (
     text: msg.text,
     senderId: msg.senderId,
     createdAt: msg.createdAt,
+    kind: msg.kind,
   };
   if (existing) {
     const updated: ChatSummary = {

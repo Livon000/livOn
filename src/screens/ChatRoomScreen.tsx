@@ -1,8 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   FlatList,
+  Keyboard,
   KeyboardAvoidingView,
+  PanResponder,
   Platform,
   StyleSheet,
   Text,
@@ -16,10 +18,22 @@ import { useSession } from '../SessionContext';
 import { useChatStore } from '../chatStore';
 import { Avatar } from '../ui';
 import { TypewriterText } from '../components/TypewriterText';
+import { VoiceBubble } from '../components/VoiceBubble';
 import { haptic } from '../haptics';
 import { colors, formatDayDivider, formatTime, gradients, glow } from '../theme';
 import { sendMessage, markRead, sendTyping, subscribeToChat } from '../socket';
-import type { Message, User } from '../api';
+import { api, type Message, type User } from '../api';
+import {
+  cancelRecording,
+  deleteRecording,
+  ensureMicPermission,
+  formatDuration,
+  hasMicPermission,
+  onAudioEvent,
+  startRecording,
+  stopRecording,
+  supportsVoice,
+} from '../audio';
 
 function Ticks({ msg }: { msg: Message }) {
   if (msg.readAt) {
@@ -30,12 +44,25 @@ function Ticks({ msg }: { msg: Message }) {
   }
   return <Text style={styles.tick}>✓</Text>;
 }
+
+/**
+ * Monochrome microphone drawn from views — the platform emoji is full colour
+ * and would fight the black-on-cyan button.
+ */
+function MicIcon({ color }: { color: string }) {
+  return (
+    <View style={styles.mic}>
+      <View style={[styles.micCapsule, { backgroundColor: color }]} />
+      <View style={[styles.micArc, { borderColor: color }]} />
+      <View style={[styles.micStem, { backgroundColor: color }]} />
+    </View>
+  );
+}
 export default function ChatRoomScreen({ route, navigation }: any) {
   const peer: User = route.params.peer;
   const chatId: string = route.params.chatId;
   const { user } = useSession();
-  const { messages, loadMessages, addOptimistic, replaceOptimistic, removeOptimistic, setTyping } =
-    useChatStore();
+  const { messages, loadMessages, addOptimistic, replaceOptimistic, removeOptimistic } = useChatStore();
   const list = messages[chatId] ?? [];
   const [draft, setDraft] = useState('');
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -172,6 +199,9 @@ export default function ChatRoomScreen({ route, navigation }: any) {
       createdAt: Date.now(),
       deliveredAt: null,
       readAt: null,
+      kind: 'text',
+      audioPath: null,
+      audioDurationMs: null,
     };
     addOptimistic(chatId, optimistic);
 
@@ -198,11 +228,225 @@ export default function ChatRoomScreen({ route, navigation }: any) {
 
   const isTyping = useChatStore.getState().typing[chatId];
 
-  const data = useMemo(() => list, [list]);
+  // ---------------------------------------------------------------- voice notes
+
+  /** Longest note we allow, matching the native recorder's own ceiling. */
+  const voiceMaxMs = 3 * 60 * 1000;
+  /** Shorter than this is an accidental tap, not a message. */
+  const voiceMinMs = 700;
+  /** How far left the finger has to travel to arm the cancel. */
+  const cancelDragPx = 70;
+
+  const [recording, setRecording] = useState(false);
+  const [recordMs, setRecordMs] = useState(0);
+  const [level, setLevel] = useState(0);
+  const [cancelArmed, setCancelArmed] = useState(false);
+
+  /** Refs mirror the state so gesture callbacks never read a stale render. */
+  const recordingRef = useRef(false);
+  const cancelRef = useRef(false);
+  const fingerDown = useRef(false);
+  const finishRef = useRef<(cancelled: boolean) => void>(() => {});
+  const dotPulse = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    if (!recording) {
+      dotPulse.setValue(1);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(dotPulse, { toValue: 0.25, duration: 520, useNativeDriver: true }),
+        Animated.timing(dotPulse, { toValue: 1, duration: 520, useNativeDriver: true }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [recording, dotPulse]);
+
+  const sendVoice = useCallback(
+    async (take: { path: string; durationMs: number }) => {
+      const tempId = `temp-voice-${Date.now()}`;
+      const optimistic: Message = {
+        id: tempId,
+        chatId,
+        senderId: user!.id,
+        text: '',
+        createdAt: Date.now(),
+        deliveredAt: null,
+        readAt: null,
+        kind: 'voice',
+        audioPath: null,
+        audioDurationMs: take.durationMs,
+        localUri: take.path,
+        pending: true,
+      };
+      addOptimistic(chatId, optimistic);
+
+      try {
+        const saved = await api.sendVoiceMessage(chatId, take);
+        knownIds.current.add(saved.id);
+        replaceOptimistic(chatId, tempId, saved);
+        useChatStore.setState(state => ({
+          chats: state.chats.map(c =>
+            c.id === chatId
+              ? {
+                  ...c,
+                  user: { ...c.user, ...peer },
+                  lastMessage: {
+                    id: saved.id,
+                    text: saved.text,
+                    senderId: saved.senderId,
+                    createdAt: saved.createdAt,
+                    kind: 'voice',
+                  },
+                }
+              : c
+          ),
+        }));
+      } catch {
+        // Keep the local file so the bubble can offer a retry.
+        useChatStore.setState(state => ({
+          messages: {
+            ...state.messages,
+            [chatId]: (state.messages[chatId] ?? []).map(m =>
+              m.id === tempId ? { ...m, pending: false, failed: true } : m
+            ),
+          },
+        }));
+      }
+    },
+    [chatId, user, peer, addOptimistic, replaceOptimistic]
+  );
+
+  const retryVoice = useCallback(
+    (message: Message) => {
+      if (!message.localUri) return;
+      useChatStore.setState(state => ({
+        messages: {
+          ...state.messages,
+          [chatId]: (state.messages[chatId] ?? []).filter(m => m.id !== message.id),
+        },
+      }));
+      sendVoice({ path: message.localUri, durationMs: message.audioDurationMs ?? 0 });
+    },
+    [chatId, sendVoice]
+  );
+
+  const finishRecording = useCallback(
+    async (cancelled: boolean) => {
+      if (!recordingRef.current) return;
+      recordingRef.current = false;
+
+      const drop = cancelled || cancelRef.current;
+      cancelRef.current = false;
+      setRecording(false);
+      setCancelArmed(false);
+      setRecordMs(0);
+      setLevel(0);
+
+      if (drop) {
+        await cancelRecording();
+        haptic('light');
+        return;
+      }
+
+      let take: { path: string; durationMs: number };
+      try {
+        take = await stopRecording();
+      } catch {
+        return;
+      }
+
+      if (take.durationMs < voiceMinMs) {
+        deleteRecording(take.path);
+        return;
+      }
+
+      haptic('medium');
+      sendVoice(take);
+    },
+    [sendVoice]
+  );
+
+  useEffect(() => {
+    finishRef.current = finishRecording;
+  }, [finishRecording]);
+
+  const beginRecording = useCallback(async () => {
+    if (!supportsVoice) return;
+    Keyboard.dismiss();
+
+    const granted = (await hasMicPermission()) || (await ensureMicPermission());
+    if (!granted) return;
+
+    try {
+      await startRecording(voiceMaxMs);
+    } catch {
+      return;
+    }
+
+    recordingRef.current = true;
+    cancelRef.current = false;
+    setCancelArmed(false);
+    setRecordMs(0);
+    setLevel(0);
+    setRecording(true);
+    haptic('light');
+
+    // The permission dialog can eat the release: don't stay recording with no
+    // finger on the button.
+    if (!fingerDown.current) finishRef.current(true);
+  }, [voiceMaxMs]);
+
+  // Recorder ticks drive the timer and the level meter.
+  useEffect(() => {
+    if (!supportsVoice) return;
+    const offs = [
+      onAudioEvent('onRecordingProgress', p => {
+        if (!recordingRef.current) return;
+        setRecordMs(p.durationMs);
+        setLevel(Math.min(1, Math.sqrt(Math.max(0, p.amplitude) / 32767)));
+      }),
+      // Hit the 3 minute cap: send what we have.
+      onAudioEvent('onRecordingMax', () => finishRef.current(false)),
+    ];
+    return () => offs.forEach(off => off());
+  }, []);
+
+  const micGesture = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: () => true,
+        onPanResponderGrant: () => {
+          fingerDown.current = true;
+          beginRecording();
+        },
+        onPanResponderMove: (_evt, gesture) => {
+          const armed = gesture.dx < -cancelDragPx;
+          if (armed !== cancelRef.current) {
+            cancelRef.current = armed;
+            setCancelArmed(armed);
+            if (armed) haptic('light');
+          }
+        },
+        onPanResponderRelease: () => {
+          fingerDown.current = false;
+          finishRecording(false);
+        },
+        onPanResponderTerminate: () => {
+          fingerDown.current = false;
+          finishRecording(false);
+        },
+      }),
+    [beginRecording, finishRecording, cancelDragPx]
+  );
+
 
   const renderMessage = ({ item, index }: { item: Message; index: number }) => {
     const mine = item.senderId === user?.id;
-    const prev = data[index - 1];
+    const prev = list[index - 1];
     const showDivider =
       !prev || new Date(prev.createdAt).toDateString() !== new Date(item.createdAt).toDateString();
     const animate = !mine && typingIds.has(item.id);
@@ -221,8 +465,14 @@ export default function ChatRoomScreen({ route, navigation }: any) {
             colors={mine ? gradients.bubbleMine : gradients.bubbleTheirs}
             start={{ x: 0, y: 0 }}
             end={{ x: 0, y: 1 }}
-            style={[styles.bubble, mine ? styles.bubbleMine : styles.bubbleTheirs]}>
-            {animate ? (
+            style={[
+              styles.bubble,
+              mine ? styles.bubbleMine : styles.bubbleTheirs,
+              item.kind === 'voice' && styles.bubbleVoice,
+            ]}>
+            {item.kind === 'voice' ? (
+              <VoiceBubble message={item} mine={mine} onRetry={retryVoice} />
+            ) : animate ? (
               <TypewriterText
                 text={item.text}
                 animate
@@ -283,7 +533,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
         <FlatList
           ref={listRef}
           style={styles.flex}
-          data={data}
+          data={list}
           keyExtractor={m => m.id}
           renderItem={renderMessage}
           contentContainerStyle={styles.listContent}
@@ -303,44 +553,90 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           end={{ x: 0, y: 1 }}
           style={[styles.composer, { paddingBottom: 10 + bottomInset }]}
           pointerEvents="box-none">
-          <TextInput
-            style={styles.input}
-            value={draft}
-            onChangeText={onDraftChange}
-            onFocus={() => setTimeout(scrollToLatest, 300)}
-            placeholder="Message"
-            placeholderTextColor={colors.subtext}
-            multiline
-          />
-          <TouchableOpacity
-            style={[
-              styles.sendWrap,
-              !draft.trim() && styles.sendDisabled,
-              sendPressed && draft.trim() && styles.sendWrapHot,
-            ]}
-            onPress={onSend}
-            onPressIn={sendPressIn}
-            onPressOut={sendPressOut}
-            disabled={!draft.trim()}
-            activeOpacity={1}>
-            <Animated.View style={{ transform: [{ scale: sendScale }] }}>
+          {recording ? (
+            /* Recording replaces the field: timer, live level, cancel hint. */
+            <View style={[styles.input, styles.recordingBar]}>
+              <Animated.View style={[styles.recDot, { opacity: dotPulse }]} />
+              <Text style={styles.recTime}>{formatDuration(recordMs)}</Text>
+              <View style={styles.meter}>
+                {[0.45, 0.8, 1, 0.8, 0.5].map((shape, i) => (
+                  <View
+                    key={i}
+                    style={[styles.meterBar, { height: 4 + Math.round(level * 20 * shape) }]}
+                  />
+                ))}
+              </View>
+              <Text style={[styles.recHint, cancelArmed && styles.recHintCancel]}>
+                {cancelArmed ? 'Release to cancel' : '‹ slide to cancel'}
+              </Text>
+            </View>
+          ) : (
+            <TextInput
+              style={styles.input}
+              value={draft}
+              onChangeText={onDraftChange}
+              onFocus={() => setTimeout(scrollToLatest, 300)}
+              placeholder="Message"
+              placeholderTextColor={colors.subtext}
+              multiline
+            />
+          )}
+          {draft.trim() ? (
+            <TouchableOpacity
+              style={[styles.sendWrap, sendPressed && styles.sendWrapHot]}
+              onPress={onSend}
+              onPressIn={sendPressIn}
+              onPressOut={sendPressOut}
+              activeOpacity={1}>
+              <Animated.View style={{ transform: [{ scale: sendScale }] }}>
+                <LinearGradient
+                  colors={gradients.cta}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 1 }}
+                  style={styles.send}>
+                  <Animated.View
+                    style={[
+                      styles.chevrons,
+                      { transform: [{ translateX: chevronShift }, { scaleX: 1.25 }] },
+                    ]}>
+                    <Text style={[styles.chevron, styles.chevronTrail]}>›</Text>
+                    <Text style={[styles.chevron, styles.chevronMid]}>›</Text>
+                    <Text style={styles.chevron}>›</Text>
+                  </Animated.View>
+                </LinearGradient>
+              </Animated.View>
+            </TouchableOpacity>
+          ) : (
+            /* Empty draft: the same circle becomes hold-to-record. Platforms
+               without the native audio module keep the old idle send circle. */
+            <View
+              style={[
+                styles.sendWrap,
+                recording && styles.micRecording,
+                !supportsVoice && styles.sendIdle,
+              ]}
+              {...(supportsVoice ? micGesture.panHandlers : {})}>
               <LinearGradient
                 colors={gradients.cta}
                 start={{ x: 0, y: 0 }}
                 end={{ x: 1, y: 1 }}
                 style={styles.send}>
-                <Animated.View
-                  style={[
-                    styles.chevrons,
-                    { transform: [{ translateX: chevronShift }, { scaleX: 1.25 }] },
-                  ]}>
-                  <Text style={[styles.chevron, styles.chevronTrail]}>›</Text>
-                  <Text style={[styles.chevron, styles.chevronMid]}>›</Text>
-                  <Text style={styles.chevron}>›</Text>
-                </Animated.View>
+                {supportsVoice ? (
+                  <MicIcon color={colors.bg} />
+                ) : (
+                  <Animated.View
+                    style={[
+                      styles.chevrons,
+                      { transform: [{ translateX: chevronShift }, { scaleX: 1.25 }] },
+                    ]}>
+                    <Text style={[styles.chevron, styles.chevronTrail]}>›</Text>
+                    <Text style={[styles.chevron, styles.chevronMid]}>›</Text>
+                    <Text style={styles.chevron}>›</Text>
+                  </Animated.View>
+                )}
               </LinearGradient>
-            </Animated.View>
-          </TouchableOpacity>
+            </View>
+          )}
         </LinearGradient>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -391,6 +687,7 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 3,
   },
   bubbleText: { fontSize: 16, color: colors.text, lineHeight: 22, letterSpacing: 0.2 },
+  bubbleVoice: { paddingHorizontal: 8, paddingTop: 6, paddingBottom: 4 },
   meta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', marginTop: 3 },
   metaTime: { fontSize: 11, color: colors.subtext },
   tick: { fontSize: 11, color: colors.subtext, marginLeft: 4 },
@@ -437,7 +734,53 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  sendDisabled: { opacity: 0.3, shadowOpacity: 0, elevation: 0 },
+  micRecording: { ...glow(colors.danger, 20, 0.9) },
+  sendIdle: { opacity: 0.28, shadowOpacity: 0, elevation: 0 },
+  mic: { width: 16, height: 21, alignItems: 'center' },
+  micCapsule: { width: 7, height: 11, borderRadius: 4 },
+  micArc: {
+    position: 'absolute',
+    top: 5,
+    width: 15,
+    height: 10,
+    borderWidth: 2,
+    borderTopWidth: 0,
+    borderBottomLeftRadius: 8,
+    borderBottomRightRadius: 8,
+  },
+  micStem: { position: 'absolute', top: 14, width: 2, height: 5, borderRadius: 1 },
+  // Recording state of the composer field.
+  recordingBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderColor: 'rgba(255, 77, 109, 0.45)',
+    backgroundColor: 'rgba(28, 14, 22, 0.82)',
+    minHeight: 44,
+    paddingVertical: 10,
+  },
+  recDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: colors.danger },
+  recTime: {
+    color: colors.text,
+    fontSize: 14,
+    marginLeft: 10,
+    fontVariant: ['tabular-nums'],
+    letterSpacing: 0.5,
+  },
+  meter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 24,
+    marginLeft: 14,
+  },
+  meterBar: {
+    width: 3,
+    borderRadius: 2,
+    backgroundColor: colors.accent,
+    marginRight: 3,
+    opacity: 0.9,
+  },
+  recHint: { marginLeft: 'auto', color: colors.subtext, fontSize: 11, letterSpacing: 0.3 },
+  recHintCancel: { color: colors.danger, fontWeight: '700' },
   // Three chevrons read as forward motion; the trail fades so the eye lands on
   // the leading arrow. Tucked tight with negative letter spacing.
   chevrons: {

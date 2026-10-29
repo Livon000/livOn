@@ -16,6 +16,8 @@ class MainApplication : Application(), ReactApplication {
         PackageList(this).packages.apply {
           // Notification channel + foreground posting live in the app itself.
           add(LivonNotificationsPackage())
+          // Voice-note recording and playback (MediaRecorder / MediaPlayer).
+          add(LivonAudioPackage())
         },
     )
   }

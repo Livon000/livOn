@@ -28,6 +28,9 @@ export function mapRow(m: any): Message {
     createdAt: new Date(m.created_at).getTime(),
     deliveredAt: m.delivered_at ? new Date(m.delivered_at).getTime() : null,
     readAt: m.read_at ? new Date(m.read_at).getTime() : null,
+    kind: m.kind === 'voice' ? 'voice' : 'text',
+    audioPath: m.audio_path ?? null,
+    audioDurationMs: m.audio_duration_ms ?? null,
   };
 }
 

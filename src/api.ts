@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { readFileBase64 } from './audio';
 
 export type User = {
   id: string;
@@ -17,6 +18,17 @@ export type Message = {
   createdAt: number;
   deliveredAt: number | null;
   readAt: number | null;
+  /** Voice notes carry an audio file instead of text. */
+  kind: 'text' | 'voice';
+  /** Storage path inside the private `voice` bucket. */
+  audioPath: string | null;
+  audioDurationMs: number | null;
+  /** Local file while a voice note is still uploading (never from the server). */
+  localUri?: string;
+  /** Upload/insert still in flight. */
+  pending?: boolean;
+  /** Upload or insert failed — offer a retry. */
+  failed?: boolean;
 };
 
 export type ChatSummary = {
@@ -27,6 +39,7 @@ export type ChatSummary = {
     text: string;
     senderId: string;
     createdAt: number;
+    kind?: 'text' | 'voice';
   } | null;
   unread: number;
 };
@@ -56,7 +69,56 @@ const mapMessage = (m: any): Message => ({
   createdAt: new Date(m.created_at).getTime(),
   deliveredAt: m.delivered_at ? new Date(m.delivered_at).getTime() : null,
   readAt: m.read_at ? new Date(m.read_at).getTime() : null,
+  kind: m.kind === 'voice' ? 'voice' : 'text',
+  audioPath: m.audio_path ?? null,
+  audioDurationMs: m.audio_duration_ms ?? null,
 });
+
+/**
+ * base64 -> bytes. Hermes has `atob`, but its output is a binary string that
+ * would still need a second pass, and a 1 MB note makes that pass the slowest
+ * part of sending. A direct table lookup keeps uploads instant.
+ */
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const decodeBase64 = (input: string): Uint8Array => {
+  const clean = input.replace(/[^A-Za-z0-9+/]/g, '');
+  const len = clean.length;
+  const out = new Uint8Array(Math.floor((len * 3) / 4));
+  let o = 0;
+  for (let i = 0; i < len; i += 4) {
+    const a = B64.indexOf(clean[i]);
+    const b = B64.indexOf(clean[i + 1]);
+    const c = B64.indexOf(clean[i + 2]);
+    const d = B64.indexOf(clean[i + 3]);
+    out[o++] = (a << 2) | (b >> 4);
+    if (c > -1) out[o++] = ((b & 15) << 4) | (c >> 2);
+    if (d > -1) out[o++] = ((c & 3) << 6) | d;
+  }
+  return out.subarray(0, o);
+};
+
+/**
+ * Signed URLs for the private `voice` bucket. Playback happens moments after a
+ * bubble is tapped, so the URLs are cached for their full hour instead of being
+ * reissued per render.
+ */
+const voiceUrlCache = new Map<string, { url: string; expiresAt: number }>();
+const VOICE_URL_TTL_S = 3600;
+
+export async function voiceUrl(path: string): Promise<string> {
+  const hit = voiceUrlCache.get(path);
+  if (hit && hit.expiresAt - Date.now() > 60_000) return hit.url;
+
+  const { data, error } = await supabase.storage.from('voice').createSignedUrl(path, VOICE_URL_TTL_S);
+  if (error || !data?.signedUrl) {
+    throw new ApiError(error?.message || 'Could not load voice note', 400);
+  }
+  voiceUrlCache.set(path, {
+    url: data.signedUrl,
+    expiresAt: Date.now() + VOICE_URL_TTL_S * 1000,
+  });
+  return data.signedUrl;
+}
 
 export const api = {
   /**
@@ -282,6 +344,7 @@ export const api = {
               text: lastMsg.text,
               senderId: lastMsg.sender_id,
               createdAt: new Date(lastMsg.created_at).getTime(),
+              kind: lastMsg.kind === 'voice' ? 'voice' : 'text',
             }
           : null,
         unread: count || 0,
@@ -368,6 +431,49 @@ export const api = {
       .single();
 
     if (error) throw new ApiError(error.message, 400);
+    return mapMessage(data);
+  },
+
+  /**
+   * Uploads a recorded note to the private `voice` bucket, then inserts the
+   * message row. The path is `{chatId}/{userId}-{time}.m4a` so the storage
+   * policy can check membership from the first folder.
+   */
+  sendVoiceMessage: async (
+    chatId: string,
+    take: { path: string; durationMs: number }
+  ): Promise<Message> => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) throw new ApiError('Not authenticated', 401);
+
+    const bytes = decodeBase64(await readFileBase64(take.path));
+    const filePath = `${chatId}/${user.id}-${Date.now()}.m4a`;
+
+    const { error: uploadError } = await supabase.storage
+      .from('voice')
+      .upload(filePath, bytes, { contentType: 'audio/mp4', upsert: false });
+    if (uploadError) throw new ApiError(uploadError.message, 400);
+
+    const { data, error } = await supabase
+      .from('messages')
+      .insert({
+        chat_id: chatId,
+        sender_id: user.id,
+        text: '',
+        kind: 'voice',
+        audio_path: filePath,
+        audio_duration_ms: Math.max(0, Math.round(take.durationMs)),
+      })
+      .select()
+      .single();
+
+    if (error) {
+      // Don't leave an orphaned file paying rent in the bucket.
+      await supabase.storage.from('voice').remove([filePath]);
+      throw new ApiError(error.message, 400);
+    }
     return mapMessage(data);
   },
 
