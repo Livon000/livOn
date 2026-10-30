@@ -20,7 +20,7 @@ import type { ChatSummary } from '../api';
 
 export default function ChatsScreen({ navigation }: any) {
   const { user, connected } = useSession();
-  const { chats, loadChats, applyIncoming, applyDelivered, applyRead } = useChatStore();
+  const { chats, loadChats, applyIncoming, applyDelivered, applyRead, applyUpdate } = useChatStore();
   const [refreshing, setRefreshing] = useState(false);
 
   useFocusEffect(
@@ -58,12 +58,18 @@ export default function ChatsScreen({ navigation }: any) {
         }
       } else if (evt.type === 'update') {
         const m = evt.message;
-        if (m.readAt) applyRead(m.chatId, m.senderId);
-        else applyDelivered([m.id]);
+        if (m.deletedAt) {
+          // Tombstone: bubble + preview in the open room, preview in this list.
+          applyUpdate(m.chatId, m);
+        } else if (m.readAt) {
+          applyRead(m.chatId, m.senderId);
+        } else {
+          applyDelivered([m.id]);
+        }
       }
     });
     return unsub;
-  }, [applyIncoming, applyDelivered, applyRead, user?.id]);
+  }, [applyIncoming, applyDelivered, applyRead, applyUpdate, user?.id]);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -79,8 +85,12 @@ export default function ChatsScreen({ navigation }: any) {
     const preview = isTyping
       ? 'typing…'
       : item.lastMessage
-      ? item.lastMessage.kind === 'voice'
-        ? '🎤 Voice message'
+      ? item.lastMessage.deleted
+        ? item.lastMessage.kind === 'voice'
+          ? '🧠 Neural Drop deleted'
+          : 'This message was deleted'
+        : item.lastMessage.kind === 'voice'
+        ? '🧠 Neural Drop'
         : item.lastMessage.text
       : 'Say hello 👋';
     const title = item.user.name?.trim() || item.user.email || item.user.phone;
@@ -109,7 +119,13 @@ export default function ChatsScreen({ navigation }: any) {
             ) : null}
           </View>
           <View style={styles.rowBottom}>
-            <Text style={[styles.preview, isTyping && styles.typing]} numberOfLines={1}>
+            <Text
+              style={[
+                styles.preview,
+                isTyping && styles.typing,
+                item.lastMessage?.deleted && styles.previewDeleted,
+              ]}
+              numberOfLines={1}>
               {item.lastMessage?.senderId === user?.id ? '' : ''}
               {preview}
             </Text>
@@ -185,6 +201,7 @@ const styles = StyleSheet.create({
   rowBottom: { flexDirection: 'row', alignItems: 'center', marginTop: 3 },
   preview: { flex: 1, fontSize: 14, color: colors.subtext },
   typing: { color: colors.accent, fontStyle: 'italic' },
+  previewDeleted: { fontStyle: 'italic', opacity: 0.85 },
   badge: {
     minWidth: 22,
     height: 22,

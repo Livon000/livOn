@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Alert,
   Animated,
   FlatList,
   Keyboard,
   KeyboardAvoidingView,
   PanResponder,
   Platform,
+  Pressable,
   StyleSheet,
   Text,
   TextInput,
@@ -19,10 +21,12 @@ import { useChatStore } from '../chatStore';
 import { Avatar } from '../ui';
 import { TypewriterText } from '../components/TypewriterText';
 import { VoiceBubble } from '../components/VoiceBubble';
+import VoiceRecordingOrb from '../components/VoiceRecordingOrb';
+import MessageActions from '../components/MessageActions';
 import { haptic } from '../haptics';
 import { colors, formatDayDivider, formatTime, gradients, glow } from '../theme';
 import { sendMessage, markRead, sendTyping, subscribeToChat } from '../socket';
-import { api, type Message, type User } from '../api';
+import { api, ApiError, type Message, type User } from '../api';
 import {
   cancelRecording,
   deleteRecording,
@@ -33,6 +37,7 @@ import {
   startRecording,
   stopRecording,
   supportsVoice,
+  type Take,
 } from '../audio';
 
 function Ticks({ msg }: { msg: Message }) {
@@ -62,9 +67,11 @@ export default function ChatRoomScreen({ route, navigation }: any) {
   const peer: User = route.params.peer;
   const chatId: string = route.params.chatId;
   const { user } = useSession();
-  const { messages, loadMessages, addOptimistic, replaceOptimistic, removeOptimistic } = useChatStore();
+  const { messages, loadMessages, addOptimistic, replaceOptimistic, removeOptimistic, applyUpdate, removeMessage } = useChatStore();
   const list = messages[chatId] ?? [];
   const [draft, setDraft] = useState('');
+  /** Bubble the long-press menu is acting on. */
+  const [actionTarget, setActionTarget] = useState<Message | null>(null);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const listRef = useRef<FlatList<Message>>(null);
   const insets = useSafeAreaInsets();
@@ -152,27 +159,32 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     if (list.length) markRead(chatId);
   }, [chatId, list.length]);
 
-  // Realtime: incoming messages for this room, typed out live.
+  // Realtime: incoming messages for this room, typed out live. UPDATEs carry
+  // tombstones ("delete for everyone"), so they land in the same store.
   useEffect(() => {
-    const unsub = subscribeToChat(chatId, (message: Message) => {
-      const mine = message.senderId === user?.id;
-      const already = (useChatStore.getState().messages[chatId] ?? []).some(m => m.id === message.id);
+    const unsub = subscribeToChat(
+      chatId,
+      (message: Message) => {
+        const mine = message.senderId === user?.id;
+        const already = (useChatStore.getState().messages[chatId] ?? []).some(m => m.id === message.id);
 
-      if (!already) {
-        useChatStore.setState(state => ({
-          messages: { ...state.messages, [chatId]: [...(state.messages[chatId] ?? []), message] },
-        }));
-      }
+        if (!already) {
+          useChatStore.setState(state => ({
+            messages: { ...state.messages, [chatId]: [...(state.messages[chatId] ?? []), message] },
+          }));
+        }
 
-      if (mine) {
-        knownIds.current.add(message.id);
-      } else if (!knownIds.current.has(message.id)) {
-        // Fresh incoming message: let it type itself out.
-        knownIds.current.add(message.id);
-        setTypingIds(prev => new Set(prev).add(message.id));
-        markRead(chatId);
-      }
-    });
+        if (mine) {
+          knownIds.current.add(message.id);
+        } else if (!knownIds.current.has(message.id)) {
+          // Fresh incoming message: let it type itself out.
+          knownIds.current.add(message.id);
+          setTypingIds(prev => new Set(prev).add(message.id));
+          markRead(chatId);
+        }
+      },
+      (message: Message) => applyUpdate(chatId, message)
+    );
     return unsub;
   }, [chatId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -202,6 +214,8 @@ export default function ChatRoomScreen({ route, navigation }: any) {
       kind: 'text',
       audioPath: null,
       audioDurationMs: null,
+      waveform: null,
+      deletedAt: null,
     };
     addOptimistic(chatId, optimistic);
 
@@ -265,7 +279,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
   }, [recording, dotPulse]);
 
   const sendVoice = useCallback(
-    async (take: { path: string; durationMs: number }) => {
+    async (take: { path: string; durationMs: number; waveform?: number[] }) => {
       const tempId = `temp-voice-${Date.now()}`;
       const optimistic: Message = {
         id: tempId,
@@ -278,8 +292,10 @@ export default function ChatRoomScreen({ route, navigation }: any) {
         kind: 'voice',
         audioPath: null,
         audioDurationMs: take.durationMs,
+        waveform: take.waveform ?? null,
         localUri: take.path,
         pending: true,
+        deletedAt: null,
       };
       addOptimistic(chatId, optimistic);
 
@@ -328,10 +344,63 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           [chatId]: (state.messages[chatId] ?? []).filter(m => m.id !== message.id),
         },
       }));
-      sendVoice({ path: message.localUri, durationMs: message.audioDurationMs ?? 0 });
+      sendVoice({
+        path: message.localUri,
+        durationMs: message.audioDurationMs ?? 0,
+        waveform: message.waveform ?? undefined,
+      });
     },
     [chatId, sendVoice]
   );
+
+  // ---------------------------------------------------------------- deletion
+
+  /** Close the long-press sheet. */
+  const closeActions = () => setActionTarget(null);
+
+  /**
+   * "Delete for me" — the row is hidden per-account in `message_deletions`, so
+   * it stays gone after a reload and on any other device signed in as us.
+   * Pending/failed sends never reached the server; just drop them locally.
+   */
+  const deleteForMe = async () => {
+    const target = actionTarget;
+    if (!target) return;
+    setActionTarget(null);
+    haptic('medium');
+
+    if (target.pending || target.failed) {
+      removeMessage(chatId, target.id);
+      if (target.localUri) deleteRecording(target.localUri);
+      return;
+    }
+
+    try {
+      await api.deleteMessageForMe(chatId, target.id);
+      removeMessage(chatId, target.id);
+    } catch (e) {
+      Alert.alert('Could not delete', e instanceof ApiError ? e.message : 'Try again');
+    }
+  };
+
+  /**
+   * "Delete for everyone" — tombstone the row (text + audio wiped, file
+   * unlinked) so both phones render the placeholder. The peer's device gets it
+   * over the realtime UPDATE channel.
+   */
+  const deleteForEveryone = async () => {
+    const target = actionTarget;
+    if (!target) return;
+    setActionTarget(null);
+    haptic('medium');
+
+    try {
+      const tombstone = await api.deleteMessageForEveryone(target);
+      applyUpdate(chatId, tombstone);
+    } catch (e) {
+      Alert.alert('Could not delete', e instanceof ApiError ? e.message : 'Try again');
+    }
+  };
 
   const finishRecording = useCallback(
     async (cancelled: boolean) => {
@@ -351,7 +420,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
         return;
       }
 
-      let take: { path: string; durationMs: number };
+      let take: Take;
       try {
         take = await stopRecording();
       } catch {
@@ -393,10 +462,6 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     setLevel(0);
     setRecording(true);
     haptic('light');
-
-    // The permission dialog can eat the release: don't stay recording with no
-    // finger on the button.
-    if (!fingerDown.current) finishRef.current(true);
   }, [voiceMaxMs]);
 
   // Recorder ticks drive the timer and the level meter.
@@ -450,6 +515,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     const showDivider =
       !prev || new Date(prev.createdAt).toDateString() !== new Date(item.createdAt).toDateString();
     const animate = !mine && typingIds.has(item.id);
+    const deleted = !!item.deletedAt;
 
     return (
       <>
@@ -461,32 +527,57 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           </View>
         ) : null}
         <View style={[styles.bubbleRow, mine ? styles.rowRight : styles.rowLeft]}>
-          <LinearGradient
-            colors={mine ? gradients.bubbleMine : gradients.bubbleTheirs}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 0, y: 1 }}
-            style={[
-              styles.bubble,
-              mine ? styles.bubbleMine : styles.bubbleTheirs,
-              item.kind === 'voice' && styles.bubbleVoice,
-            ]}>
-            {item.kind === 'voice' ? (
-              <VoiceBubble message={item} mine={mine} onRetry={retryVoice} />
-            ) : animate ? (
-              <TypewriterText
-                text={item.text}
-                animate
-                style={styles.bubbleText}
-                onDone={() => markAnimated(item.id)}
-              />
-            ) : (
-              <Text style={styles.bubbleText}>{item.text}</Text>
-            )}
-            <View style={styles.meta}>
-              <Text style={styles.metaTime}>{formatTime(item.createdAt)}</Text>
-              {mine ? <Ticks msg={item} /> : null}
-            </View>
-          </LinearGradient>
+          <Pressable
+            onLongPress={() => {
+              haptic('medium');
+              setActionTarget(item);
+            }}
+            delayLongPress={320}
+            style={({ pressed }) => [styles.bubblePress, pressed && styles.bubblePressed]}>
+            <LinearGradient
+              colors={
+                deleted
+                  ? gradients.bubbleDeleted
+                  : item.kind === 'voice'
+                  ? gradients.voiceGlass
+                  : mine
+                  ? gradients.bubbleMine
+                  : gradients.bubbleTheirs
+              }
+              start={{ x: 0, y: 0 }}
+              end={{ x: 0, y: 1 }}
+              style={[
+                styles.bubble,
+                mine ? styles.bubbleMine : styles.bubbleTheirs,
+                item.kind === 'voice' && !deleted && styles.bubbleVoice,
+                deleted && styles.bubbleTombstone,
+              ]}>
+              {deleted ? (
+                <View style={styles.tombstone}>
+                  <Text style={styles.tombstoneGlyph}>{item.kind === 'voice' ? '🧠' : '⌫'}</Text>
+                  <Text style={styles.tombstoneText}>
+                    {item.kind === 'voice' ? 'Neural Drop deleted' : 'This message was deleted'}
+                  </Text>
+                </View>
+              ) : item.kind === 'voice' ? (
+                <VoiceBubble message={item} mine={mine} onRetry={retryVoice} />
+              ) : animate ? (
+                <TypewriterText
+                  text={item.text}
+                  animate
+                  style={styles.bubbleText}
+                  onDone={() => markAnimated(item.id)}
+                />
+              ) : (
+                <Text style={styles.bubbleText}>{item.text}</Text>
+              )}
+              <View style={styles.meta}>
+                <Text style={styles.metaTime}>{formatTime(item.createdAt)}</Text>
+                {mine && !deleted ? <Ticks msg={item} /> : null}
+                {mine && deleted ? <Text style={[styles.tick, styles.tickDeleted]}>✓</Text> : null}
+              </View>
+            </LinearGradient>
+          </Pressable>
         </View>
       </>
     );
@@ -544,6 +635,16 @@ export default function ChatRoomScreen({ route, navigation }: any) {
             setTimeout(scrollToLatest, 120);
           }}
         />
+        {/* Floating Voice Recording Orb */}
+        {recording && (
+          <VoiceRecordingOrb
+            durationMs={recordMs}
+            level={level}
+            onCancel={() => finishRecording(true)}
+            onSend={() => finishRecording(false)}
+          />
+        )}
+
         {/* Floating glass composer: the translucent bar fades out at its top
             edge so messages scroll underneath it instead of stopping above it. */}
         <LinearGradient
@@ -553,34 +654,16 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           end={{ x: 0, y: 1 }}
           style={[styles.composer, { paddingBottom: 10 + bottomInset }]}
           pointerEvents="box-none">
-          {recording ? (
-            /* Recording replaces the field: timer, live level, cancel hint. */
-            <View style={[styles.input, styles.recordingBar]}>
-              <Animated.View style={[styles.recDot, { opacity: dotPulse }]} />
-              <Text style={styles.recTime}>{formatDuration(recordMs)}</Text>
-              <View style={styles.meter}>
-                {[0.45, 0.8, 1, 0.8, 0.5].map((shape, i) => (
-                  <View
-                    key={i}
-                    style={[styles.meterBar, { height: 4 + Math.round(level * 20 * shape) }]}
-                  />
-                ))}
-              </View>
-              <Text style={[styles.recHint, cancelArmed && styles.recHintCancel]}>
-                {cancelArmed ? 'Release to cancel' : '‹ slide to cancel'}
-              </Text>
-            </View>
-          ) : (
-            <TextInput
-              style={styles.input}
-              value={draft}
-              onChangeText={onDraftChange}
-              onFocus={() => setTimeout(scrollToLatest, 300)}
-              placeholder="Message"
-              placeholderTextColor={colors.subtext}
-              multiline
-            />
-          )}
+          <TextInput
+            style={styles.input}
+            value={draft}
+            onChangeText={onDraftChange}
+            onFocus={() => setTimeout(scrollToLatest, 300)}
+            placeholder={recording ? 'Recording voice note...' : 'Message'}
+            placeholderTextColor={colors.subtext}
+            editable={!recording}
+            multiline
+          />
           {draft.trim() ? (
             <TouchableOpacity
               style={[styles.sendWrap, sendPressed && styles.sendWrapHot]}
@@ -607,15 +690,15 @@ export default function ChatRoomScreen({ route, navigation }: any) {
               </Animated.View>
             </TouchableOpacity>
           ) : (
-            /* Empty draft: the same circle becomes hold-to-record. Platforms
-               without the native audio module keep the old idle send circle. */
-            <View
+            <TouchableOpacity
               style={[
                 styles.sendWrap,
                 recording && styles.micRecording,
                 !supportsVoice && styles.sendIdle,
               ]}
-              {...(supportsVoice ? micGesture.panHandlers : {})}>
+              onPress={recording ? () => finishRecording(false) : beginRecording}
+              disabled={!supportsVoice}
+              activeOpacity={0.8}>
               <LinearGradient
                 colors={gradients.cta}
                 start={{ x: 0, y: 0 }}
@@ -635,10 +718,31 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                   </Animated.View>
                 )}
               </LinearGradient>
-            </View>
+            </TouchableOpacity>
           )}
         </LinearGradient>
       </KeyboardAvoidingView>
+
+      <MessageActions
+        visible={!!actionTarget}
+        preview={
+          actionTarget
+            ? actionTarget.deletedAt
+              ? actionTarget.kind === 'voice'
+                ? 'Neural Drop deleted'
+                : 'This message was deleted'
+              : actionTarget.kind === 'voice'
+              ? `Neural Drop · ${formatDuration(actionTarget.audioDurationMs ?? 0)}`
+              : actionTarget.text
+            : ''
+        }
+        kind={actionTarget?.kind ?? 'text'}
+        mine={actionTarget?.senderId === user?.id}
+        deleted={!!actionTarget?.deletedAt}
+        onClose={closeActions}
+        onDeleteForMe={deleteForMe}
+        onDeleteForEveryone={deleteForEveryone}
+      />
     </SafeAreaView>
   );
 }
@@ -669,8 +773,10 @@ const styles = StyleSheet.create({
   bubbleRow: { flexDirection: 'row', marginVertical: 3 },
   rowLeft: { justifyContent: 'flex-start' },
   rowRight: { justifyContent: 'flex-end' },
+  bubblePress: { maxWidth: '80%' },
+  bubblePressed: { opacity: 0.72 },
   bubble: {
-    maxWidth: '80%',
+    maxWidth: '100%',
     paddingHorizontal: 12,
     paddingTop: 8,
     paddingBottom: 5,
@@ -687,11 +793,31 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 3,
   },
   bubbleText: { fontSize: 16, color: colors.text, lineHeight: 22, letterSpacing: 0.2 },
-  bubbleVoice: { paddingHorizontal: 8, paddingTop: 6, paddingBottom: 4 },
+  bubbleVoice: {
+    paddingHorizontal: 8,
+    paddingTop: 6,
+    paddingBottom: 4,
+    borderColor: 'rgba(0, 229, 255, 0.34)',
+    ...glow(colors.glow, 12, 0.3),
+  },
+  bubbleTombstone: {
+    borderColor: 'rgba(30, 45, 66, 0.85)',
+    shadowOpacity: 0,
+    elevation: 0,
+  },
+  tombstone: { flexDirection: 'row', alignItems: 'center', paddingVertical: 1 },
+  tombstoneGlyph: { fontSize: 13, color: colors.subtext, marginRight: 7 },
+  tombstoneText: {
+    color: colors.subtext,
+    fontSize: 14,
+    fontStyle: 'italic',
+    letterSpacing: 0.2,
+  },
   meta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', marginTop: 3 },
   metaTime: { fontSize: 11, color: colors.subtext },
   tick: { fontSize: 11, color: colors.subtext, marginLeft: 4 },
   tickRead: { color: colors.accent, textShadowColor: colors.accent, textShadowRadius: 6 },
+  tickDeleted: { color: colors.subtext, opacity: 0.7 },
   dividerWrap: { alignItems: 'center', marginVertical: 10 },
   divider: {
     backgroundColor: colors.panelAlt,

@@ -3,6 +3,7 @@ package com.livon
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.media.audiofx.Visualizer
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -14,6 +15,7 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import java.io.File
+import kotlin.math.sqrt
 
 /**
  * Voice notes without a third-party library.
@@ -40,11 +42,25 @@ class LivonAudioModule(private val reactContext: ReactApplicationContext) :
   private var recordMaxMs = 0L
   private var recordMaxEmitted = false
 
+  /**
+   * Peak levels sampled on the 100 ms recording tick. They become the note's
+   * amplitude envelope, so the bubble can draw the actual shape of the take
+   * instead of a generic row of bars.
+   */
+  private val recordSamples = ArrayList<Int>()
+
   // ----------------------------------------------------------------- playback
 
   private var player: MediaPlayer? = null
   private var playing = false
   private var preparing = false
+
+  /**
+   * Taps the player's audio session for live output levels. Best-effort: some
+   * devices refuse a Visualizer (another effect holds the session, a vendor
+   * kernel without the effect), and the bubble still has the stored envelope.
+   */
+  private var visualizer: Visualizer? = null
 
   private val handler = Handler(Looper.getMainLooper())
 
@@ -91,6 +107,7 @@ class LivonAudioModule(private val reactContext: ReactApplicationContext) :
     recordStartedAt = SystemClock.elapsedRealtime()
     recordMaxMs = maxDurationMs.toLong()
     recordMaxEmitted = false
+    recordSamples.clear()
     handler.post(recordTicker)
     promise.resolve(true)
   }
@@ -109,6 +126,9 @@ class LivonAudioModule(private val reactContext: ReactApplicationContext) :
     }
 
     val durationMs = (SystemClock.elapsedRealtime() - recordStartedAt).toInt()
+    // Build the envelope before the recorder goes away.
+    val waveform = buildWaveform()
+    recordSamples.clear()
     val ok = releaseRecorder(deleteFile = false)
     handler.removeCallbacks(recordTicker)
 
@@ -122,13 +142,59 @@ class LivonAudioModule(private val reactContext: ReactApplicationContext) :
           putString("path", "file://${file.absolutePath}")
           putInt("durationMs", durationMs)
           putDouble("sizeBytes", file.length().toDouble())
+          putArray("waveform", waveform)
         })
+  }
+
+  /**
+   * Peak samples -> 32 normalised bins (0..100).
+   *
+   * The per-take max is used as the reference so quiet speech still fills the
+   * bubble, but it never drops below a noise floor — otherwise a silent room
+   * would be stretched into a confident-looking waveform. The square root
+   * lifts the quiet half of the take, which is where speech lives.
+   *
+   * Long takes keep the peak of each bin (averaging would flatten the spikes
+   * that make a voice look like a voice); short takes interpolate, because
+   * there are fewer samples than bars.
+   */
+  private fun buildWaveform(bins: Int = 32): com.facebook.react.bridge.WritableArray {
+    val out = Arguments.createArray()
+    val n = recordSamples.size
+    if (n == 0) {
+      repeat(bins) { out.pushInt(0) }
+      return out
+    }
+
+    val peak = (recordSamples.maxOrNull() ?: 0).coerceAtLeast(1500)
+    fun level(amp: Float) = sqrt((amp / peak).coerceIn(0f, 1f))
+
+    for (i in 0 until bins) {
+      val amp: Float
+      if (n >= bins) {
+        val perBin = n.toFloat() / bins
+        val start = (i * perBin).toInt().coerceAtMost(n - 1)
+        val end = (((i + 1) * perBin).toInt()).coerceIn(start + 1, n)
+        var hi = 0
+        for (j in start until end) hi = maxOf(hi, recordSamples[j])
+        amp = hi.toFloat()
+      } else {
+        val pos = i * (n - 1).toFloat() / (bins - 1)
+        val lo = pos.toInt()
+        val hiIdx = (lo + 1).coerceAtMost(n - 1)
+        val f = pos - lo
+        amp = recordSamples[lo] * (1 - f) + recordSamples[hiIdx] * f
+      }
+      out.pushInt((level(amp) * 100).toInt())
+    }
+    return out
   }
 
   /** Stops and deletes the take (slide-to-cancel). */
   @ReactMethod
   fun cancelRecording(promise: Promise) {
     handler.removeCallbacks(recordTicker)
+    recordSamples.clear()
     releaseRecorder(deleteFile = true)
     promise.resolve(true)
   }
@@ -207,6 +273,7 @@ class LivonAudioModule(private val reactContext: ReactApplicationContext) :
               } catch (e: Exception) {
                 0
               }
+          recordSamples.add(amplitude)
 
           emit(
               "onRecordingProgress",
@@ -256,6 +323,7 @@ class LivonAudioModule(private val reactContext: ReactApplicationContext) :
               preparing = false
               playing = true
               mp.start()
+              startVisualizer(mp.audioSessionId)
               emit(
                   "onPlaybackStarted",
                   Arguments.createMap().apply { putInt("durationMs", mp.duration) })
@@ -264,12 +332,14 @@ class LivonAudioModule(private val reactContext: ReactApplicationContext) :
             setOnCompletionListener {
               playing = false
               handler.removeCallbacks(playbackTicker)
+              releaseVisualizer()
               emit("onPlaybackEnd", Arguments.createMap())
             }
             setOnErrorListener { _, what, extra ->
               playing = false
               preparing = false
               handler.removeCallbacks(playbackTicker)
+              releaseVisualizer()
               emit(
                   "onPlaybackError",
                   Arguments.createMap().apply {
@@ -332,6 +402,7 @@ class LivonAudioModule(private val reactContext: ReactApplicationContext) :
 
   private fun stopPlaybackInternal() {
     handler.removeCallbacks(playbackTicker)
+    releaseVisualizer()
     playing = false
     preparing = false
     player?.let { p ->
@@ -346,6 +417,77 @@ class LivonAudioModule(private val reactContext: ReactApplicationContext) :
       } catch (_: Exception) {}
     }
     player = null
+  }
+
+  /**
+   * Live output level for the bubble's spectrum.
+   *
+   * The Visualizer is attached to this player's own session id (session 0, the
+   * global mix, is privileged since Android 10). Waveform bytes are unsigned
+   * 8-bit centred on 128; the RMS is scaled to 0..1. Any failure leaves
+   * `visualizer` null and the bubble falls back to its stored envelope, so a
+   * device without the effect still animates.
+   */
+  private fun startVisualizer(sessionId: Int) {
+    releaseVisualizer()
+    if (sessionId == 0) return
+    val v =
+        try {
+          Visualizer(sessionId)
+        } catch (e: Throwable) {
+          return
+        }
+    try {
+      v.captureSize = Visualizer.getCaptureSizeRange()[0]
+      v.setDataCaptureListener(
+          object : Visualizer.OnDataCaptureListener {
+            override fun onWaveFormDataCapture(
+                visualizer: Visualizer?,
+                waveform: ByteArray?,
+                samplingRate: Int
+            ) {
+              if (waveform == null || waveform.isEmpty()) return
+              var sum = 0.0
+              for (b in waveform) {
+                val s = (b.toInt() and 0xff) - 128
+                sum += (s * s).toDouble()
+              }
+              val rms = sqrt(sum / waveform.size) / 128.0
+              emit(
+                  "onPlaybackLevel",
+                  Arguments.createMap().apply { putDouble("level", rms.coerceIn(0.0, 1.0)) })
+            }
+
+            override fun onFftDataCapture(
+                visualizer: Visualizer?,
+                fft: ByteArray?,
+                samplingRate: Int
+            ) {}
+          },
+          // maxCaptureRate is in mHz (~20 fps on most devices), which is enough
+          // for the bars to dance without flooding the JS thread.
+          Visualizer.getMaxCaptureRate(),
+          true,
+          false)
+      v.enabled = true
+      visualizer = v
+    } catch (e: Throwable) {
+      try {
+        v.release()
+      } catch (_: Throwable) {}
+    }
+  }
+
+  private fun releaseVisualizer() {
+    visualizer?.let { v ->
+      try {
+        v.enabled = false
+      } catch (_: Throwable) {}
+      try {
+        v.release()
+      } catch (_: Throwable) {}
+    }
+    visualizer = null
   }
 
   private val playbackTicker =

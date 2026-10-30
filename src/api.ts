@@ -23,12 +23,16 @@ export type Message = {
   /** Storage path inside the private `voice` bucket. */
   audioPath: string | null;
   audioDurationMs: number | null;
+  /** 32-step amplitude envelope captured while recording. */
+  waveform: number[] | null;
   /** Local file while a voice note is still uploading (never from the server). */
   localUri?: string;
   /** Upload/insert still in flight. */
   pending?: boolean;
   /** Upload or insert failed — offer a retry. */
   failed?: boolean;
+  /** Set once either side deleted the message for everyone. */
+  deletedAt: number | null;
 };
 
 export type ChatSummary = {
@@ -40,6 +44,8 @@ export type ChatSummary = {
     senderId: string;
     createdAt: number;
     kind?: 'text' | 'voice';
+    /** The preview points at a tombstone. */
+    deleted?: boolean;
   } | null;
   unread: number;
 };
@@ -72,6 +78,8 @@ const mapMessage = (m: any): Message => ({
   kind: m.kind === 'voice' ? 'voice' : 'text',
   audioPath: m.audio_path ?? null,
   audioDurationMs: m.audio_duration_ms ?? null,
+  waveform: Array.isArray(m.audio_waveform) ? m.audio_waveform : null,
+  deletedAt: m.deleted_at ? new Date(m.deleted_at).getTime() : null,
 });
 
 /**
@@ -104,6 +112,21 @@ const decodeBase64 = (input: string): Uint8Array => {
  */
 const voiceUrlCache = new Map<string, { url: string; expiresAt: number }>();
 const VOICE_URL_TTL_S = 3600;
+
+/**
+ * Messages this user hid with "delete for me". Kept server-side (not in
+ * AsyncStorage) so the same account sees the same chat on any device.
+ */
+const hiddenMessageIds = async (chatId: string, userId: string): Promise<string[]> => {
+  const { data } = await supabase
+    .from('message_deletions')
+    .select('message_id')
+    .eq('chat_id', chatId)
+    .eq('user_id', userId);
+  return (data ?? []).map(row => row.message_id as string);
+};
+
+const idFilter = (ids: string[]) => `(${ids.join(',')})`;
 
 export async function voiceUrl(path: string): Promise<string> {
   const hit = voiceUrlCache.get(path);
@@ -291,6 +314,20 @@ export const api = {
 
     const chatIds = memberships.map(m => m.chat_id);
 
+    // One query for every message this user has hidden; the per-chat filters
+    // below keep them out of previews and unread counts.
+    const { data: hiddenRows } = await supabase
+      .from('message_deletions')
+      .select('chat_id, message_id')
+      .eq('user_id', user.id);
+
+    const hiddenByChat = new Map<string, string[]>();
+    for (const row of hiddenRows ?? []) {
+      const list = hiddenByChat.get(row.chat_id) ?? [];
+      list.push(row.message_id);
+      hiddenByChat.set(row.chat_id, list);
+    }
+
     const { data: chatsData, error: chatsError } = await supabase
       .from('chats')
       .select('*')
@@ -318,22 +355,27 @@ export const api = {
         .eq('id', otherId)
         .single();
 
-      // Get last message
-      const { data: lastMsg } = await supabase
+      // Get last message (skipping anything this user deleted for themselves)
+      const hidden = hiddenByChat.get(chat.id) ?? [];
+      let lastQuery = supabase
         .from('messages')
         .select('*')
         .eq('chat_id', chat.id)
         .order('created_at', { ascending: false })
-        .limit(1)
-        .single();
+        .limit(1);
+      if (hidden.length) lastQuery = lastQuery.not('id', 'in', idFilter(hidden));
+      const { data: lastMsg } = await lastQuery.maybeSingle();
 
-      // Count unread
-      const { count } = await supabase
+      // Count unread (hidden and tombstoned messages don't count)
+      let unreadQuery = supabase
         .from('messages')
         .select('*', { count: 'exact', head: true })
         .eq('chat_id', chat.id)
         .neq('sender_id', user.id)
-        .is('read_at', null);
+        .is('read_at', null)
+        .is('deleted_at', null);
+      if (hidden.length) unreadQuery = unreadQuery.not('id', 'in', idFilter(hidden));
+      const { count } = await unreadQuery;
 
       result.push({
         id: chat.id,
@@ -345,6 +387,7 @@ export const api = {
               senderId: lastMsg.sender_id,
               createdAt: new Date(lastMsg.created_at).getTime(),
               kind: lastMsg.kind === 'voice' ? 'voice' : 'text',
+              deleted: !!lastMsg.deleted_at,
             }
           : null,
         unread: count || 0,
@@ -396,6 +439,11 @@ export const api = {
   },
 
   messages: async (chatId: string, before?: number) => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    const hidden = user ? await hiddenMessageIds(chatId, user.id) : [];
+
     let query = supabase
       .from('messages')
       .select('*')
@@ -406,11 +454,18 @@ export const api = {
     if (before) {
       query = query.lt('created_at', new Date(before).toISOString());
     }
+    if (hidden.length) {
+      query = query.not('id', 'in', idFilter(hidden));
+    }
 
     const { data, error } = await query;
     if (error) throw new ApiError(error.message, 400);
 
-    const messages = (data || []).reverse().map(mapMessage);
+    const hiddenSet = new Set(hidden);
+    const messages = (data || [])
+      .filter(row => !hiddenSet.has(row.id))
+      .reverse()
+      .map(mapMessage);
     return { messages };
   },
 
@@ -441,7 +496,7 @@ export const api = {
    */
   sendVoiceMessage: async (
     chatId: string,
-    take: { path: string; durationMs: number }
+    take: { path: string; durationMs: number; waveform?: number[] }
   ): Promise<Message> => {
     const {
       data: { user },
@@ -465,6 +520,8 @@ export const api = {
         kind: 'voice',
         audio_path: filePath,
         audio_duration_ms: Math.max(0, Math.round(take.durationMs)),
+        audio_waveform:
+          take.waveform && take.waveform.length ? take.waveform.map(v => Math.round(v)) : null,
       })
       .select()
       .single();
@@ -473,6 +530,56 @@ export const api = {
       // Don't leave an orphaned file paying rent in the bucket.
       await supabase.storage.from('voice').remove([filePath]);
       throw new ApiError(error.message, 400);
+    }
+    return mapMessage(data);
+  },
+
+  /** Hide one message from this account only (every device, after reload). */
+  deleteMessageForMe: async (chatId: string, messageId: string) => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) throw new ApiError('Not authenticated', 401);
+
+    const { error } = await supabase.from('message_deletions').upsert(
+      { message_id: messageId, chat_id: chatId, user_id: user.id },
+      { onConflict: 'message_id,user_id', ignoreDuplicates: true }
+    );
+    if (error) throw new ApiError(error.message, 400);
+  },
+
+  /**
+   * Tombstone a message for both sides: text and audio are wiped, the row stays
+   * so realtime UPDATE reaches the other phone and both render the placeholder.
+   */
+  deleteMessageForEveryone: async (message: Message): Promise<Message> => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) throw new ApiError('Not authenticated', 401);
+
+    const { data, error } = await supabase
+      .from('messages')
+      .update({
+        text: '',
+        deleted_at: new Date().toISOString(),
+        audio_path: null,
+        audio_duration_ms: null,
+        audio_waveform: null,
+      })
+      .eq('id', message.id)
+      .eq('sender_id', user.id)
+      .select()
+      .single();
+    if (error) throw new ApiError(error.message, 400);
+
+    if (message.audioPath) {
+      // Best effort — the row is already a tombstone, so a failed unlink only
+      // leaves a file nobody points at any more.
+      supabase
+        .storage.from('voice')
+        .remove([message.audioPath])
+        .catch(() => undefined);
     }
     return mapMessage(data);
   },

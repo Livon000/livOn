@@ -53,6 +53,13 @@ export const gradients = {
   bubbleMine: ['#12557F', '#0B3352', '#0A2E4A'],
   bubbleTheirs: ['#17243C', '#101A2C', '#0B1220'],
 
+  // Neural Drop cards: deeper and more transparent than a text bubble so the
+  // neon waveform reads as light on glass.
+  voiceGlass: ['rgba(9, 16, 32, 0.96)', 'rgba(5, 9, 20, 0.94)', 'rgba(4, 7, 16, 0.96)'],
+
+  // Tombstones ("deleted for everyone") — same card, all the light drained out.
+  bubbleDeleted: ['rgba(11, 15, 24, 0.94)', 'rgba(6, 9, 16, 0.94)'],
+
   // "Frosted glass" surfaces. Not a real blur — the panels are translucent and
   // the content scrolls underneath, which reads the same over a dark theme at
   // a fraction of the cost.

@@ -140,7 +140,7 @@ Deno.serve(async req => {
     // empty notification.
     const body =
       msg.kind === 'voice'
-        ? `🎤 Voice message · ${formatDuration(msg.audio_duration_ms ?? 0)}`
+        ? `🧠 Neural Drop · ${formatDuration(msg.audio_duration_ms ?? 0)}`
         : msg.text.length > 120
         ? `${msg.text.slice(0, 120)}…`
         : msg.text;

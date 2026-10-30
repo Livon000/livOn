@@ -18,6 +18,8 @@ export type Take = {
   path: string;
   durationMs: number;
   sizeBytes: number;
+  /** 32 peak levels (0..100) sampled while recording. */
+  waveform?: number[];
 };
 
 export type AudioEvent =
@@ -25,6 +27,7 @@ export type AudioEvent =
   | 'onRecordingMax'
   | 'onPlaybackStarted'
   | 'onPlaybackProgress'
+  | 'onPlaybackLevel'
   | 'onPlaybackEnd'
   | 'onPlaybackError'
   | 'onPlaybackPaused';
@@ -53,7 +56,7 @@ export async function ensureMicPermission(): Promise<boolean> {
 
   const result = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO, {
     title: 'Microphone',
-    message: 'livOn needs the microphone to record voice messages.',
+    message: 'livOn needs the microphone to record Neural Drops.',
     buttonPositive: 'Allow',
     buttonNegative: 'Not now',
   });

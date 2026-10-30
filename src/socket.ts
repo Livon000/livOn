@@ -31,6 +31,8 @@ export function mapRow(m: any): Message {
     kind: m.kind === 'voice' ? 'voice' : 'text',
     audioPath: m.audio_path ?? null,
     audioDurationMs: m.audio_duration_ms ?? null,
+    waveform: Array.isArray(m.audio_waveform) ? m.audio_waveform : null,
+    deletedAt: m.deleted_at ? new Date(m.deleted_at).getTime() : null,
   };
 }
 
@@ -65,8 +67,12 @@ export const sendTyping = (_chatId: string, _isTyping: boolean) => {
 
 export type IncomingMessage = { message: Message; chat: { id: string }; from: User };
 
-/** Stream every INSERT into `messages` for one chat. */
-export function subscribeToChat(chatId: string, onMessage: (msg: Message) => void) {
+/** Stream INSERT (and tombstone UPDATE) events for one open chat. */
+export function subscribeToChat(
+  chatId: string,
+  onMessage: (msg: Message) => void,
+  onUpdate?: (msg: Message) => void
+) {
   const channel = supabase
     .channel(`messages:${chatId}`)
     .on(
@@ -78,6 +84,16 @@ export function subscribeToChat(chatId: string, onMessage: (msg: Message) => voi
         filter: `chat_id=eq.${chatId}`,
       },
       payload => onMessage(mapRow(payload.new))
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'messages',
+        filter: `chat_id=eq.${chatId}`,
+      },
+      payload => onUpdate?.(mapRow(payload.new))
     )
     .subscribe();
 

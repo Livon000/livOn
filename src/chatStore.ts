@@ -14,6 +14,10 @@ type ChatState = {
   replaceOptimistic: (chatId: string, tempId: string, msg: Message) => void;
   removeOptimistic: (chatId: string, tempId: string) => void;
   applyIncoming: (chatId: string, msg: Message, fromUser?: ChatSummary['user']) => void;
+  /** Merge a realtime UPDATE (tombstone / receipts) into the open chat + list. */
+  applyUpdate: (chatId: string, msg: Message) => void;
+  /** Drop a message locally ("delete for me"). */
+  removeMessage: (chatId: string, messageId: string) => void;
   applyDelivered: (messageIds: string[]) => void;
   applyRead: (chatId: string, readerId: string) => void;
   setTyping: (chatId: string, isTyping: boolean) => void;
@@ -33,6 +37,7 @@ const upsertChatFromMessage = (
     senderId: msg.senderId,
     createdAt: msg.createdAt,
     kind: msg.kind,
+    deleted: !!msg.deletedAt,
   };
   if (existing) {
     const updated: ChatSummary = {
@@ -115,6 +120,59 @@ export const useChatStore = create<ChatState>((set, get) => ({
         c.id === chatId && msg.senderId !== fromUser?.id ? { ...c, unread: c.unread } : c
       ),
     }));
+  },
+
+  applyUpdate(chatId, msg) {
+    set(state => ({
+      messages: state.messages[chatId]
+        ? {
+            ...state.messages,
+            [chatId]: state.messages[chatId].map(m =>
+              m.id === msg.id ? { ...m, ...msg, localUri: m.localUri } : m
+            ),
+          }
+        : state.messages,
+      chats: state.chats.map(c => {
+        if (c.id !== chatId || c.lastMessage?.id !== msg.id) return c;
+        return {
+          ...c,
+          lastMessage: {
+            ...c.lastMessage,
+            text: msg.text,
+            kind: msg.kind,
+            deleted: !!msg.deletedAt,
+          },
+        };
+      }),
+    }));
+  },
+
+  removeMessage(chatId, messageId) {
+    set(state => {
+      const remaining = (state.messages[chatId] ?? []).filter(m => m.id !== messageId);
+      return {
+        messages: { ...state.messages, [chatId]: remaining },
+        chats: state.chats.map(c => {
+          if (c.id !== chatId || c.lastMessage?.id !== messageId) return c;
+          // The preview fell back to a message that only exists in this list;
+          // if we haven't paginated far enough, drop it rather than lie.
+          const prev = remaining[remaining.length - 1];
+          return {
+            ...c,
+            lastMessage: prev
+              ? {
+                  id: prev.id,
+                  text: prev.text,
+                  senderId: prev.senderId,
+                  createdAt: prev.createdAt,
+                  kind: prev.kind,
+                  deleted: !!prev.deletedAt,
+                }
+              : null,
+          };
+        }),
+      };
+    });
   },
 
   applyDelivered(messageIds) {
