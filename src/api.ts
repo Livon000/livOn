@@ -1,5 +1,14 @@
 import { supabase } from './supabase';
 import { readFileBase64 } from './audio';
+import { MESSAGE_PAGE_SIZE } from './chatWindow';
+import {
+  onUploadProgress,
+  storageObjectUrl,
+  supportsMedia,
+  uploadFile,
+  type MediaKind,
+  type PickedMedia,
+} from './media';
 
 export type User = {
   id: string;
@@ -19,20 +28,69 @@ export type Message = {
   deliveredAt: number | null;
   readAt: number | null;
   /** Voice notes carry an audio file instead of text. */
-  kind: 'text' | 'voice';
+  kind: 'text' | 'voice' | 'image' | 'video';
   /** Storage path inside the private `voice` bucket. */
   audioPath: string | null;
   audioDurationMs: number | null;
   /** 32-step amplitude envelope captured while recording. */
   waveform: number[] | null;
+
+  /** Photo/video storage path inside the private `media` bucket. */
+  mediaPath: string | null;
+  mediaKind: MediaKind | null;
+  mediaThumbPath: string | null;
+  mediaWidth: number | null;
+  mediaHeight: number | null;
+  mediaDurationMs: number | null;
+  /** `self` (dimmed copy) or `#hex:#hex`. */
+  backdrop: string | null;
+  /** Background music, played alongside the media. */
+  musicPath: string | null;
+  musicUrl: string | null;
+  musicTitle: string | null;
+  musicArtist: string | null;
+  musicArt: string | null;
+  /** 0 = unlimited, 1 = view once, 2 = view twice. */
+  viewLimit: number;
+  viewCount: number;
+  /** The view limit was reached and the files were deleted. */
+  consumedAt: number | null;
+
   /** Local file while a voice note is still uploading (never from the server). */
   localUri?: string;
+  /** Local poster frame for an unsent video. */
+  localThumbUri?: string | null;
   /** Upload/insert still in flight. */
   pending?: boolean;
+  /** The message exists but its full-quality file is still streaming. */
+  uploading?: boolean;
+  /** 0..1 while the media uploads. */
+  progress?: number;
   /** Upload or insert failed — offer a retry. */
   failed?: boolean;
   /** Set once either side deleted the message for everyone. */
   deletedAt: number | null;
+};
+
+/** Music attached to an outgoing photo/video. */
+export type MediaMusic =
+  | { source: 'file'; path: string; title: string; durationMs: number; mime: string }
+  | {
+      source: 'catalog';
+      title: string;
+      artist: string;
+      artUrl: string;
+      url: string;
+      durationMs: number;
+    };
+
+export type MediaDraft = {
+  media: PickedMedia;
+  backdrop: string;
+  music: MediaMusic | null;
+  /** 0 = unlimited, 1 = view once, 2 = view twice. */
+  viewLimit: number;
+  caption: string;
 };
 
 export type ChatSummary = {
@@ -43,11 +101,31 @@ export type ChatSummary = {
     text: string;
     senderId: string;
     createdAt: number;
-    kind?: 'text' | 'voice';
+    kind?: 'text' | 'voice' | 'image' | 'video';
     /** The preview points at a tombstone. */
     deleted?: boolean;
+    /** 0 / 1 / 2 — drives "view once" copy in the preview. */
+    viewLimit?: number;
   } | null;
   unread: number;
+};
+
+/** A private group chat that only a QR invite can open the door to. */
+export type CoromSummary = {
+  id: string;
+  name: string;
+  /** True only for the member who created the corom. */
+  isCreator: boolean;
+  memberCount: number;
+  lastMessage: ChatSummary['lastMessage'];
+  unread: number;
+};
+
+export type ChatInfo = {
+  id: string;
+  type: 'direct' | 'corom';
+  name: string | null;
+  createdBy: string | null;
 };
 
 export class ApiError extends Error {
@@ -67,6 +145,18 @@ const mapUser = (u: any): User => ({
   email: u.email || '',
 });
 
+const messageKind = (kind: string): Message['kind'] =>
+  kind === 'voice' || kind === 'image' || kind === 'video' ? kind : 'text';
+
+/** Best-effort file extension for a picked asset. */
+const extensionFor = (mime: string, fileName: string, fallback: string): string => {
+  const fromName = fileName.includes('.') ? fileName.split('.').pop()!.toLowerCase() : '';
+  if (/^[a-z0-9]{1,5}$/.test(fromName)) return fromName;
+  const fromMime = mime.split('/')[1]?.split(';')[0]?.toLowerCase() ?? '';
+  if (/^[a-z0-9]{1,5}$/.test(fromMime)) return fromMime === 'jpeg' ? 'jpg' : fromMime;
+  return fallback;
+};
+
 const mapMessage = (m: any): Message => ({
   id: m.id,
   chatId: m.chat_id,
@@ -75,10 +165,25 @@ const mapMessage = (m: any): Message => ({
   createdAt: new Date(m.created_at).getTime(),
   deliveredAt: m.delivered_at ? new Date(m.delivered_at).getTime() : null,
   readAt: m.read_at ? new Date(m.read_at).getTime() : null,
-  kind: m.kind === 'voice' ? 'voice' : 'text',
+  kind: messageKind(m.kind),
   audioPath: m.audio_path ?? null,
   audioDurationMs: m.audio_duration_ms ?? null,
   waveform: Array.isArray(m.audio_waveform) ? m.audio_waveform : null,
+  mediaPath: m.media_path ?? null,
+  mediaKind: m.media_kind === 'image' || m.media_kind === 'video' ? m.media_kind : null,
+  mediaThumbPath: m.media_thumb_path ?? null,
+  mediaWidth: m.media_width ?? null,
+  mediaHeight: m.media_height ?? null,
+  mediaDurationMs: m.media_duration_ms ?? null,
+  backdrop: m.media_backdrop ?? null,
+  musicPath: m.music_path ?? null,
+  musicUrl: m.music_url ?? null,
+  musicTitle: m.music_title ?? null,
+  musicArtist: m.music_artist ?? null,
+  musicArt: m.music_art ?? null,
+  viewLimit: m.view_limit ?? 0,
+  viewCount: m.view_count ?? 0,
+  consumedAt: m.consumed_at ? new Date(m.consumed_at).getTime() : null,
   deletedAt: m.deleted_at ? new Date(m.deleted_at).getTime() : null,
 });
 
@@ -112,6 +217,32 @@ const decodeBase64 = (input: string): Uint8Array => {
  */
 const voiceUrlCache = new Map<string, { url: string; expiresAt: number }>();
 const VOICE_URL_TTL_S = 3600;
+
+const mediaUrlCache = new Map<string, { url: string; expiresAt: number }>();
+
+/** Signed URL for a private `media` object (photo, video poster, music). */
+export async function signedMediaUrl(path?: string | null): Promise<string | null> {
+  if (!path) return null;
+  const hit = mediaUrlCache.get(path);
+  if (hit && hit.expiresAt > Date.now()) return hit.url;
+
+  // A single transient failure used to leave a bubble stuck on an empty frame
+  // forever (there is no re-render on its own). Retry briefly before giving up.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const { data } = await supabase.storage.from('media').createSignedUrl(path, 3600);
+      if (data?.signedUrl) {
+        // Refresh a few minutes early so a bubble never renders a dead link.
+        mediaUrlCache.set(path, { url: data.signedUrl, expiresAt: Date.now() + 3500 * 1000 });
+        return data.signedUrl;
+      }
+    } catch {
+      // Fall through to the backoff below.
+    }
+    if (attempt < 2) await new Promise<void>(resolve => setTimeout(resolve, 300 * (attempt + 1)));
+  }
+  return null;
+}
 
 /**
  * Messages this user hid with "delete for me". Kept server-side (not in
@@ -214,7 +345,7 @@ export const api = {
     return { user: mapUser(profile) };
   },
 
-  updateMe: async (patch: { name?: string; about?: string }) => {
+  updateMe: async (patch: { name?: string; about?: string; photoUrl?: string | null }) => {
     const {
       data: { user },
     } = await supabase.auth.getUser();
@@ -223,6 +354,8 @@ export const api = {
     const updateData: any = {};
     if (patch.name !== undefined) updateData.name = patch.name;
     if (patch.about !== undefined) updateData.about = patch.about;
+    // `null` is a deliberate clear ("remove photo") — keep `undefined` out.
+    if (patch.photoUrl !== undefined) updateData.photo_url = patch.photoUrl;
 
     const { data: profile, error } = await supabase
       .from('users')
@@ -241,18 +374,27 @@ export const api = {
     } = await supabase.auth.getUser();
     if (!user) throw new ApiError('Not authenticated', 401);
 
-    // Convert uri to blob
-    const response = await fetch(uri);
-    const blob = await response.blob();
-
-    const fileExt = fileName.split('.').pop();
+    const fileExt = extensionFor(type, fileName, 'jpg');
     const filePath = `${user.id}/${Date.now()}.${fileExt}`;
 
-    const { error: uploadError } = await supabase.storage
-      .from('avatars')
-      .upload(filePath, blob, { contentType: type, upsert: true });
-
-    if (uploadError) throw new ApiError(uploadError.message, 400);
+    if (supportsMedia) {
+      // Android: stream through the native module, the same proven path as
+      // chat media. The JS `fetch().blob()` route does not work on every
+      // Hermes build ("undefined is not a function" during upload).
+      try {
+        await uploadFile(storageObjectUrl('avatars', filePath), uri, type);
+      } catch (e) {
+        throw new ApiError(e instanceof Error ? e.message : 'Upload failed', 400);
+      }
+    } else {
+      // iOS / no native module: upload via supabase-js.
+      const response = await fetch(uri);
+      const blob = await response.blob();
+      const { error: uploadError } = await supabase.storage
+        .from('avatars')
+        .upload(filePath, blob, { contentType: type, upsert: true });
+      if (uploadError) throw new ApiError(uploadError.message, 400);
+    }
 
     const {
       data: { publicUrl },
@@ -328,10 +470,14 @@ export const api = {
       hiddenByChat.set(row.chat_id, list);
     }
 
+    // Coroms live in `chats` too, but they have no single "peer" and are shown
+    // in their own list. Without this filter they would render as bogus direct
+    // chats (often under whichever member happened to be fetched first).
     const { data: chatsData, error: chatsError } = await supabase
       .from('chats')
       .select('*')
       .in('id', chatIds)
+      .eq('type', 'direct')
       .order('created_at', { ascending: false });
 
     if (chatsError) throw new ApiError(chatsError.message, 400);
@@ -386,7 +532,8 @@ export const api = {
               text: lastMsg.text,
               senderId: lastMsg.sender_id,
               createdAt: new Date(lastMsg.created_at).getTime(),
-              kind: lastMsg.kind === 'voice' ? 'voice' : 'text',
+              kind: messageKind(lastMsg.kind),
+              viewLimit: lastMsg.view_limit ?? 0,
               deleted: !!lastMsg.deleted_at,
             }
           : null,
@@ -438,6 +585,176 @@ export const api = {
     };
   },
 
+  /** Lightweight metadata used by the room header (works for direct + corom). */
+  chatInfo: async (chatId: string): Promise<ChatInfo | null> => {
+    const { data, error } = await supabase
+      .from('chats')
+      .select('id, type, name, created_by')
+      .eq('id', chatId)
+      .maybeSingle();
+    if (error) throw new ApiError(error.message, 400);
+    if (!data) return null;
+    return {
+      id: data.id as string,
+      type: data.type === 'corom' ? 'corom' : 'direct',
+      name: (data.name as string | null) ?? null,
+      createdBy: (data.created_by as string | null) ?? null,
+    };
+  },
+
+  /**
+   * Every corom this user belongs to. Unlike direct chats a corom has a name,
+   * a member count and (for the creator) invite controls.
+   */
+  coroms: async (): Promise<{ coroms: CoromSummary[] }> => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) throw new ApiError('Not authenticated', 401);
+
+    const { data: memberships, error } = await supabase
+      .from('chat_members')
+      .select('chat_id')
+      .eq('user_id', user.id);
+    if (error) throw new ApiError(error.message, 400);
+    if (!memberships || memberships.length === 0) return { coroms: [] };
+
+    const chatIds = memberships.map(m => m.chat_id);
+
+    const { data: hiddenRows } = await supabase
+      .from('message_deletions')
+      .select('chat_id, message_id')
+      .eq('user_id', user.id);
+
+    const hiddenByChat = new Map<string, string[]>();
+    for (const row of hiddenRows ?? []) {
+      const list = hiddenByChat.get(row.chat_id) ?? [];
+      list.push(row.message_id);
+      hiddenByChat.set(row.chat_id, list);
+    }
+
+    const { data: chatsData, error: chatsError } = await supabase
+      .from('chats')
+      .select('*')
+      .in('id', chatIds)
+      .eq('type', 'corom')
+      .order('created_at', { ascending: false });
+    if (chatsError) throw new ApiError(chatsError.message, 400);
+
+    const result: CoromSummary[] = [];
+
+    for (const chat of chatsData || []) {
+      const { count: memberCount } = await supabase
+        .from('chat_members')
+        .select('*', { count: 'exact', head: true })
+        .eq('chat_id', chat.id);
+
+      const hidden = hiddenByChat.get(chat.id) ?? [];
+      let lastQuery = supabase
+        .from('messages')
+        .select('*')
+        .eq('chat_id', chat.id)
+        .order('created_at', { ascending: false })
+        .limit(1);
+      if (hidden.length) lastQuery = lastQuery.not('id', 'in', idFilter(hidden));
+      const { data: lastMsg } = await lastQuery.maybeSingle();
+
+      let unreadQuery = supabase
+        .from('messages')
+        .select('*', { count: 'exact', head: true })
+        .eq('chat_id', chat.id)
+        .neq('sender_id', user.id)
+        .is('read_at', null)
+        .is('deleted_at', null);
+      if (hidden.length) unreadQuery = unreadQuery.not('id', 'in', idFilter(hidden));
+      const { count } = await unreadQuery;
+
+      result.push({
+        id: chat.id,
+        name: (chat.name as string | null)?.trim() || 'Corom',
+        isCreator: chat.created_by === user.id,
+        memberCount: memberCount || 0,
+        lastMessage: lastMsg
+          ? {
+              id: lastMsg.id,
+              text: lastMsg.text,
+              senderId: lastMsg.sender_id,
+              createdAt: new Date(lastMsg.created_at).getTime(),
+              kind: messageKind(lastMsg.kind),
+              viewLimit: lastMsg.view_limit ?? 0,
+              deleted: !!lastMsg.deleted_at,
+            }
+          : null,
+        unread: count || 0,
+      });
+    }
+
+    result.sort((a, b) => {
+      const at = a.lastMessage?.createdAt || 0;
+      const bt = b.lastMessage?.createdAt || 0;
+      return bt - at;
+    });
+
+    return { coroms: result };
+  },
+
+  createCorom: async (name: string): Promise<{ id: string; name: string }> => {
+    const clean = name.trim() || 'Corom';
+    const { data, error } = await supabase.rpc('create_corom', { p_name: clean });
+    if (error) throw new ApiError(error.message, 400);
+    if (!data) throw new ApiError('Could not create the corom', 500);
+    return { id: data as string, name: clean };
+  },
+
+  /** Creator-only: mints a fresh single-use token for one person's QR. */
+  createCoromInvite: async (chatId: string): Promise<string> => {
+    const { data, error } = await supabase.rpc('create_corom_invite', { p_chat_id: chatId });
+    if (error) throw new ApiError(error.message, 400);
+    if (!data) throw new ApiError('Could not create an invite', 500);
+    return data as string;
+  },
+
+  /** Redeems a scanned QR token. The token is burned on success. */
+  joinCorom: async (token: string): Promise<{ chatId: string; name: string }> => {
+    const { data, error } = await supabase.rpc('join_corom', { p_token: token });
+    if (error) throw new ApiError(error.message, 400);
+    if (!data) throw new ApiError('Could not join this corom', 500);
+    const chatId = data as string;
+
+    const { data: chat } = await supabase
+      .from('chats')
+      .select('name')
+      .eq('id', chatId)
+      .maybeSingle();
+
+    return {
+      chatId,
+      name: ((chat?.name as string | null) ?? '').trim() || 'Corom',
+    };
+  },
+
+  coromMembers: async (chatId: string): Promise<{ members: User[] }> => {
+    const { data: rows, error } = await supabase
+      .from('chat_members')
+      .select('user_id')
+      .eq('chat_id', chatId);
+    if (error) throw new ApiError(error.message, 400);
+
+    const ids = (rows ?? []).map(row => row.user_id as string);
+    if (ids.length === 0) return { members: [] };
+
+    const { data: users, error: usersError } = await supabase
+      .from('users')
+      .select('*')
+      .in('id', ids);
+    if (usersError) throw new ApiError(usersError.message, 400);
+
+    const order = new Map(ids.map((id, index) => [id, index]));
+    const members = (users ?? []).map(mapUser);
+    members.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+    return { members };
+  },
+
   messages: async (chatId: string, before?: number) => {
     const {
       data: { user },
@@ -449,7 +766,7 @@ export const api = {
       .select('*')
       .eq('chat_id', chatId)
       .order('created_at', { ascending: false })
-      .limit(50);
+      .limit(MESSAGE_PAGE_SIZE);
 
     if (before) {
       query = query.lt('created_at', new Date(before).toISOString());
@@ -466,7 +783,7 @@ export const api = {
       .filter(row => !hiddenSet.has(row.id))
       .reverse()
       .map(mapMessage);
-    return { messages };
+    return { messages, hasMore: (data?.length ?? 0) >= MESSAGE_PAGE_SIZE };
   },
 
   sendMessage: async (chatId: string, text: string) => {
@@ -534,9 +851,295 @@ export const api = {
     return mapMessage(data);
   },
 
-  /** Hide one message from this account only (every device, after reload). */
-  deleteMessageForMe: async (chatId: string, messageId: string) => {
+  /**
+   * Uploads the photo/video (plus poster and music) and inserts the message.
+   *
+   * Two things keep a large drop from feeling broken:
+   *  - Photos are downscaled by the picker before they ever reach this method.
+   *  - A video poster is tiny, so it is uploaded first and the message is
+   *    inserted immediately. The full clip then streams in the background and
+   *    patches the same row — the composer closes, and the other phone sees a
+   *    real image, in about a second instead of after a minute-long upload.
+   */
+  sendMedia: async (
+    chatId: string,
+    draft: MediaDraft,
+    onProgress?: (fraction: number) => void,
+    onInserted?: (message: Message) => void
+  ): Promise<Message> => {
     const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) throw new ApiError('Not authenticated', 401);
+
+    const stamp = Date.now();
+    const base = `${chatId}/${user.id}-${stamp}`;
+    const mediaPath = `${base}.${extensionFor(
+      draft.media.mime,
+      draft.media.fileName,
+      draft.media.kind === 'video' ? 'mp4' : 'jpg'
+    )}`;
+    let thumbPath = draft.media.thumbUri ? `${base}-thumb.jpg` : null;
+    const fileMusic = draft.music?.source === 'file' ? draft.music : null;
+    const musicPath = fileMusic
+      ? `${base}-music.${extensionFor(fileMusic.mime, fileMusic.title, 'm4a')}`
+      : null;
+
+    const mediaUrl = storageObjectUrl('media', mediaPath);
+    let thumbUrl = thumbPath ? storageObjectUrl('media', thumbPath) : null;
+    const musicUrl = musicPath ? storageObjectUrl('media', musicPath) : null;
+
+    // One aggregate bar across whichever files actually upload. It never
+    // moves backwards, even when a retry restarts a file at 0%.
+    let mainFraction = 0;
+    let thumbFraction = thumbPath ? 0 : 1;
+    let musicFraction = musicPath ? 0 : 1;
+    let furthest = 0;
+    const weights = {
+      main: 0.84,
+      thumb: thumbPath ? 0.06 : 0,
+      music: musicPath ? 0.1 : 0,
+    };
+    const totalWeight = weights.main + weights.thumb + weights.music || 1;
+    const report = () => {
+      const fraction =
+        (mainFraction * weights.main +
+          thumbFraction * weights.thumb +
+          musicFraction * weights.music) /
+        totalWeight;
+      furthest = Math.max(furthest, Math.min(0.99, fraction));
+      onProgress?.(furthest);
+    };
+
+    const watchers = [
+      onUploadProgress((id, sent, total) => {
+        if (id === mediaUrl && total > 0) {
+          mainFraction = Math.min(1, sent / total);
+          report();
+        }
+      }),
+      onUploadProgress((id, sent, total) => {
+        if (thumbUrl && id === thumbUrl && total > 0) {
+          thumbFraction = Math.min(1, sent / total);
+          report();
+        }
+      }),
+      onUploadProgress((id, sent, total) => {
+        if (musicUrl && id === musicUrl && total > 0) {
+          musicFraction = Math.min(1, sent / total);
+          report();
+        }
+      }),
+    ];
+
+    const rowFields = () => ({
+      chat_id: chatId,
+      sender_id: user.id,
+      text: draft.caption.trim().slice(0, 1000),
+      kind: draft.media.kind,
+      media_kind: draft.media.kind,
+      media_width: draft.media.width || null,
+      media_height: draft.media.height || null,
+      media_duration_ms: draft.media.durationMs || null,
+      media_thumb_path: thumbPath,
+      media_backdrop: draft.backdrop || null,
+      music_title: draft.music ? draft.music.title.slice(0, 120) : null,
+      music_url: draft.music?.source === 'catalog' ? draft.music.url : null,
+      music_artist: draft.music?.source === 'catalog' ? draft.music.artist.slice(0, 120) : null,
+      music_art: draft.music?.source === 'catalog' ? draft.music.artUrl : null,
+      view_limit: Math.max(0, Math.min(2, draft.viewLimit)),
+    });
+
+    const insertRow = async (paths: {
+      media_path: string | null;
+      music_path: string | null;
+    }): Promise<Message> => {
+      const { data, error } = await supabase
+        .from('messages')
+        .insert({ ...rowFields(), ...paths })
+        .select()
+        .single();
+      if (error) throw new ApiError(error.message, 400);
+      return mapMessage(data);
+    };
+
+    const patchRow = async (
+      id: string,
+      patch: { media_path?: string; music_path?: string }
+    ): Promise<Message> => {
+      const { data, error } = await supabase
+        .from('messages')
+        .update(patch)
+        .eq('id', id)
+        .select()
+        .single();
+      if (error) throw new ApiError(error.message, 400);
+      return mapMessage(data);
+    };
+
+    /** Streams one file, retrying flaky mobile connections before giving up. */
+    const upload = async (url: string, uri: string, mime: string) => {
+      let lastError: any;
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        try {
+          await uploadFile(url, uri, mime);
+          return;
+        } catch (e) {
+          lastError = e;
+          if (attempt < 3) await new Promise<void>(resolve => setTimeout(resolve, 500 * attempt));
+        }
+      }
+      throw lastError;
+    };
+
+    const uploaded: string[] = [];
+    let early: Message | null = null;
+
+    try {
+      onProgress?.(0);
+
+      // Poster first for videos: it is the only thing the bubble renders.
+      let hasPoster = false;
+      if (draft.media.kind === 'video' && thumbUrl && draft.media.thumbUri) {
+        const posterPath = thumbPath!;
+        const posterUrl = thumbUrl;
+        try {
+          await upload(posterUrl, draft.media.thumbUri, 'image/jpeg');
+          uploaded.push(posterPath);
+          thumbFraction = 1;
+          report();
+          hasPoster = true;
+        } catch {
+          // A missing poster must not fail the whole video.
+          thumbPath = null;
+          thumbUrl = null;
+          thumbFraction = 1;
+          report();
+        }
+
+        if (hasPoster) {
+          early = await insertRow({ media_path: null, music_path: null });
+          onInserted?.(early);
+        }
+      }
+
+      // The visual itself: photos (already downscaled) and videos that have no
+      // poster yet. A poster-backed video skips this and uploads below.
+      if (draft.media.kind === 'image' || !hasPoster) {
+        await upload(mediaUrl, draft.media.uri, draft.media.mime);
+        uploaded.push(mediaPath);
+        mainFraction = 1;
+        report();
+      }
+
+      // The photo is safe in Storage — hand it to the room now and finish a
+      // picked song in the background.
+      if (draft.media.kind === 'image' && fileMusic && musicPath && musicUrl) {
+        early = await insertRow({ media_path: mediaPath, music_path: null });
+        onInserted?.(early);
+
+        await upload(musicUrl, fileMusic.path, fileMusic.mime);
+        uploaded.push(musicPath);
+        musicFraction = 1;
+        report();
+
+        const updated = await patchRow(early.id, { music_path: musicPath });
+        onProgress?.(1);
+        return updated;
+      }
+
+      // Poster-backed video: stream the clip and the song together, then make
+      // the full-quality file available on the message that is already live.
+      if (draft.media.kind === 'video' && hasPoster) {
+        const jobs: Promise<void>[] = [upload(mediaUrl, draft.media.uri, draft.media.mime)];
+        if (fileMusic && musicPath && musicUrl) {
+          jobs.push(upload(musicUrl, fileMusic.path, fileMusic.mime));
+        }
+        await Promise.all(jobs);
+
+        uploaded.push(mediaPath);
+        if (musicPath) uploaded.push(musicPath);
+        mainFraction = 1;
+        if (musicPath) musicFraction = 1;
+        report();
+
+        const updated = await patchRow(early!.id, {
+          media_path: mediaPath,
+          ...(musicPath ? { music_path: musicPath } : {}),
+        });
+        onProgress?.(1);
+        return updated;
+      }
+
+      // Photo without a picked song, or video with no usable poster.
+      if (fileMusic && musicPath && musicUrl) {
+        await upload(musicUrl, fileMusic.path, fileMusic.mime);
+        uploaded.push(musicPath);
+        musicFraction = 1;
+        report();
+      }
+      const inserted = await insertRow({ media_path: mediaPath, music_path: musicPath });
+      onProgress?.(1);
+      return inserted;
+    } catch (e) {
+      // Once a preview row exists it is a real message: never delete the files
+      // it points at. Anything unreferenced is safe to clean up.
+      if (early) {
+        const keep = new Set(
+          ([early.mediaPath, early.musicPath, thumbPath].filter(Boolean) as string[])
+        );
+        const orphans = uploaded.filter(path => !keep.has(path));
+        if (orphans.length) {
+          supabase.storage.from('media').remove(orphans).catch(() => undefined);
+        }
+      } else if (uploaded.length) {
+        supabase.storage.from('media').remove(uploaded).catch(() => undefined);
+      }
+      throw e;
+    } finally {
+      watchers.forEach(off => off());
+    }
+  },
+
+  /**
+   * Spends one view of a limited photo/video. Uses the previous count as an
+   * optimistic lock so a double-tap can't burn two views. The files are
+   * unlinked when the last view is gone.
+   */
+  consumeMediaView: async (message: Message): Promise<Message | null> => {
+    if (!message.viewLimit) return null;
+    const next = message.viewCount + 1;
+    const consumed = next >= message.viewLimit;
+
+    const { data, error } = await supabase
+      .from('messages')
+      .update({
+        view_count: next,
+        ...(consumed ? { consumed_at: new Date().toISOString() } : {}),
+      })
+      .eq('id', message.id)
+      .eq('view_count', message.viewCount)
+      .select()
+      .maybeSingle();
+    if (error) throw new ApiError(error.message, 400);
+    if (!data) return null;
+
+    if (consumed) {
+      const paths = [data.media_path, data.media_thumb_path, data.music_path].filter(
+        Boolean
+      ) as string[];
+      if (paths.length) {
+        supabase
+          .storage.from('media')
+          .remove(paths)
+          .catch(() => undefined);
+      }
+    }
+    return mapMessage(data);
+  },
+
+  /** Hide one message from this account only (every device, after reload). */
+  deleteMessageForMe: async (chatId: string, messageId: string) => {    const {
       data: { user },
     } = await supabase.auth.getUser();
     if (!user) throw new ApiError('Not authenticated', 401);

@@ -17,7 +17,8 @@ type WebhookPayload = {
     chat_id: string;
     sender_id: string;
     text: string;
-    kind?: 'text' | 'voice';
+    kind?: 'text' | 'voice' | 'image' | 'video';
+    view_limit?: number | null;
     audio_duration_ms?: number | null;
     created_at: string;
   };
@@ -136,14 +137,20 @@ Deno.serve(async req => {
     const sa = JSON.parse(Deno.env.get('FCM_SERVICE_ACCOUNT')!);
     const accessToken = await getAccessToken(sa);
 
-    // Voice notes have no text body — describe them instead of pushing an
-    // empty notification.
+    // Voice notes and photos/videos have no text body — describe them instead
+    // of pushing an empty notification.
+    const viewLimit = msg.view_limit ?? 0;
+    const caption = (msg.text ?? '').trim();
     const body =
       msg.kind === 'voice'
         ? `🧠 Neural Drop · ${formatDuration(msg.audio_duration_ms ?? 0)}`
-        : msg.text.length > 120
-        ? `${msg.text.slice(0, 120)}…`
-        : msg.text;
+        : msg.kind === 'image' || msg.kind === 'video'
+        ? `${msg.kind === 'image' ? '📷 Photo' : '🎬 Video'}${
+            viewLimit === 1 ? ' · view once' : viewLimit === 2 ? ' · view twice' : ''
+          }${caption ? ` · ${caption.length > 80 ? `${caption.slice(0, 80)}…` : caption}` : ''}`
+        : caption.length > 120
+        ? `${caption.slice(0, 120)}…`
+        : caption;
 
     const results = await Promise.all(
       tokens.map(async ({ token, platform }) => {

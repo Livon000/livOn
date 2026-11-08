@@ -14,7 +14,7 @@ type Props = {
   visible: boolean;
   /** Trimmed snippet of the bubble being acted on. */
   preview: string;
-  kind: 'text' | 'voice';
+  kind: 'text' | 'voice' | 'image' | 'video';
   /** Message is mine — only then can it be deleted for both sides. */
   mine: boolean;
   /** Already a tombstone: only "delete for me" makes sense. */
@@ -87,7 +87,11 @@ export default function MessageActions({
             <View style={styles.handle} />
 
             <Text style={styles.eyebrow}>
-              {kind === 'voice' ? 'NEURAL DROP' : 'MESSAGE'}
+              {kind === 'voice'
+                ? 'NEURAL DROP'
+                : kind === 'image' || kind === 'video'
+                ? 'MEDIA'
+                : 'MESSAGE'}
             </Text>
             <View style={styles.previewCard}>
               <Text style={[styles.previewText, deleted && styles.previewDeleted]} numberOfLines={2}>
