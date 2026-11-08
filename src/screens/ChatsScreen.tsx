@@ -9,18 +9,25 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import LinearGradient from 'react-native-linear-gradient';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { useSession } from '../SessionContext';
 import { useChatStore } from '../chatStore';
+import { messagePreview } from '../messageText';
 import { Avatar, StatusDot } from '../ui';
 import { haptic } from '../haptics';
 import { colors, formatListTime, glow, gradients } from '../theme';
-import { subscribeToAllMessages, type RealtimeMessage } from '../socket';
+import { subscribeToAllMessages } from '../socket';
 import type { ChatSummary } from '../api';
 
 export default function ChatsScreen({ navigation }: any) {
   const { user, connected } = useSession();
-  const { chats, loadChats, applyIncoming, applyDelivered, applyRead, applyUpdate } = useChatStore();
+  const chats = useChatStore(state => state.chats);
+  const loadChats = useChatStore(state => state.loadChats);
+  const applyIncoming = useChatStore(state => state.applyIncoming);
+  const applyDelivered = useChatStore(state => state.applyDelivered);
+  const applyRead = useChatStore(state => state.applyRead);
+  const applyUpdate = useChatStore(state => state.applyUpdate);
+  const focused = useIsFocused();
   const [refreshing, setRefreshing] = useState(false);
 
   useFocusEffect(
@@ -34,6 +41,7 @@ export default function ChatsScreen({ navigation }: any) {
   // Realtime wiring: one channel for every message row we can see (RLS scopes it
   // to chats we're a member of). Keeps the list's last-message + unread in sync.
   useEffect(() => {
+    if (!focused) return;
     const unsub = subscribeToAllMessages(evt => {
       if (evt.type === 'insert') {
         const m = evt.message;
@@ -51,7 +59,17 @@ export default function ChatsScreen({ navigation }: any) {
           useChatStore.setState(state => ({
             chats: state.chats.map(c =>
               c.id === m.chatId
-                ? { ...c, lastMessage: { id: m.id, text: m.text, senderId: m.senderId, createdAt: m.createdAt, kind: m.kind } }
+                ? {
+                    ...c,
+                    lastMessage: {
+                      id: m.id,
+                      text: m.text,
+                      senderId: m.senderId,
+                      createdAt: m.createdAt,
+                      kind: m.kind,
+                      viewLimit: m.viewLimit,
+                    },
+                  }
                 : c
             ),
           }));
@@ -69,7 +87,7 @@ export default function ChatsScreen({ navigation }: any) {
       }
     });
     return unsub;
-  }, [applyIncoming, applyDelivered, applyRead, applyUpdate, user?.id]);
+  }, [applyIncoming, applyDelivered, applyRead, applyUpdate, focused, user?.id]);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -85,13 +103,7 @@ export default function ChatsScreen({ navigation }: any) {
     const preview = isTyping
       ? 'typing…'
       : item.lastMessage
-      ? item.lastMessage.deleted
-        ? item.lastMessage.kind === 'voice'
-          ? '🧠 Neural Drop deleted'
-          : 'This message was deleted'
-        : item.lastMessage.kind === 'voice'
-        ? '🧠 Neural Drop'
-        : item.lastMessage.text
+      ? messagePreview(item.lastMessage)
       : 'Say hello 👋';
     const title = item.user.name?.trim() || item.user.email || item.user.phone;
     return (
@@ -148,7 +160,19 @@ export default function ChatsScreen({ navigation }: any) {
         end={{ x: 0, y: 1 }}
         style={styles.header}>
         <Text style={styles.headerTitle}>livOn</Text>
-        <StatusDot on={connected} />
+        <View style={styles.headerRight}>
+          <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={() => {
+              haptic('light');
+              navigation.navigate('Coroms');
+            }}
+            style={styles.coromsChip}>
+            <Text style={styles.coromsChipGlyph}>▣</Text>
+            <Text style={styles.coromsChipText}>COROMS</Text>
+          </TouchableOpacity>
+          <StatusDot on={connected} />
+        </View>
       </LinearGradient>
       <FlatList
         data={chats}
@@ -192,6 +216,20 @@ const styles = StyleSheet.create({
     textShadowColor: colors.accent,
     textShadowRadius: 12,
   },
+  headerRight: { flexDirection: 'row', alignItems: 'center' },
+  coromsChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginRight: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(0, 229, 255, 0.42)',
+    backgroundColor: 'rgba(0, 229, 255, 0.07)',
+  },
+  coromsChipGlyph: { color: colors.accent, fontSize: 12, marginRight: 5 },
+  coromsChipText: { color: colors.accent, fontSize: 10, fontWeight: '800', letterSpacing: 1.4 },
   row: { flexDirection: 'row', paddingHorizontal: 16, paddingVertical: 12, backgroundColor: colors.bg },
   rowBody: { flex: 1, marginLeft: 14, justifyContent: 'center' },
   rowTop: { flexDirection: 'row', alignItems: 'center' },

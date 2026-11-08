@@ -1,5 +1,30 @@
 import { create } from 'zustand';
 import { api, type ChatSummary, type Message } from './api';
+import {
+  cacheChats,
+  cacheMessages,
+  clearChatCache,
+  readCachedChats,
+  readCachedMessages,
+} from './chatCache';
+import { mergeMessage, reconcileMessages } from './messageReconcile';
+
+/**
+ * Message-history persistence is debounced per chat: the store fires many tiny
+ * mutations in bursts (send → optimistic → replaced → receipts), and only the
+ * settled end state is worth a disk write.
+ */
+const persistTimers: Record<string, ReturnType<typeof setTimeout> | undefined> = {};
+
+const queuePersist = (chatId: string): void => {
+  if (persistTimers[chatId] != null) return;
+  persistTimers[chatId] = setTimeout(() => {
+    delete persistTimers[chatId];
+    const list = useChatStore.getState().messages[chatId];
+    if (list?.length) cacheMessages(chatId, list);
+  }, 800);
+};
+
 
 type ChatState = {
   chats: ChatSummary[];
@@ -37,6 +62,7 @@ const upsertChatFromMessage = (
     senderId: msg.senderId,
     createdAt: msg.createdAt,
     kind: msg.kind,
+    viewLimit: msg.viewLimit,
     deleted: !!msg.deletedAt,
   };
   if (existing) {
@@ -61,8 +87,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
   loadedChats: {},
 
   async loadChats() {
+    // Cache-first: paint last known list immediately, then refresh from the
+    // network. The refresh result replaces the store and rewrites the cache.
+    if (get().chats.length === 0) {
+      const cached = await readCachedChats();
+      if (cached.length && get().chats.length === 0) set({ chats: cached });
+    }
     const { chats } = await api.chats();
     set({ chats });
+    cacheChats(chats);
   },
 
   async ensureChat(userId) {
@@ -70,37 +103,73 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (existing) return existing;
     const { chat } = await api.startDirectChat(userId);
     set(state => ({ chats: [chat, ...state.chats.filter(c => c.id !== chat.id)] }));
+    cacheChats([chat, ...get().chats.filter(c => c.id !== chat.id)]);
     return chat;
   },
 
   async loadMessages(chatId, older = false) {
     const current = get().messages[chatId] ?? [];
     if (!older) {
-      const { messages } = await api.messages(chatId);
-      set(state => ({ messages: { ...state.messages, [chatId]: messages }, loadedChats: { ...state.loadedChats, [chatId]: true } }));
+      // Cache-first: show the persisted recent slice while the fresh fetch runs.
+      if (current.length === 0) {
+        const cached = await readCachedMessages(chatId);
+        if (cached.length > 0 && (get().messages[chatId] ?? []).length === 0) {
+          set(state => ({ messages: { ...state.messages, [chatId]: cached } }));
+        }
+      }
+      const { messages: fresh, hasMore } = await api.messages(chatId);
+      set(state => {
+        const existing = state.messages[chatId] ?? [];
+        const next = reconcileMessages(existing, fresh, { hasMore });
+        const loadedChats = state.loadedChats[chatId]
+          ? state.loadedChats
+          : { ...state.loadedChats, [chatId]: true };
+        if (next === existing) {
+          return loadedChats === state.loadedChats ? state : { loadedChats };
+        }
+        return {
+          messages: { ...state.messages, [chatId]: next },
+          loadedChats,
+        };
+      });
+      // The cache write is debounced; a no-op state update above still leaves
+      // the persisted slice in sync without causing a paint.
+      queuePersist(chatId);
       return;
     }
     if (current.length === 0) return;
     const oldest = current[0].createdAt;
     const { messages } = await api.messages(chatId, oldest);
-    set(state => ({
-      messages: { ...state.messages, [chatId]: [...messages, ...(state.messages[chatId] ?? [])] },
-    }));
+    let changed = false;
+    set(state => {
+      const existing = state.messages[chatId] ?? [];
+      const next = reconcileMessages(existing, messages, { older: true });
+      if (next === existing) return state;
+      changed = true;
+      return { messages: { ...state.messages, [chatId]: next } };
+    });
+    if (changed) queuePersist(chatId);
   },
 
   addOptimistic(chatId, msg) {
     set(state => ({
       messages: { ...state.messages, [chatId]: [...(state.messages[chatId] ?? []), msg] },
     }));
+    queuePersist(chatId);
   },
 
   replaceOptimistic(chatId, tempId, msg) {
     set(state => ({
       messages: {
         ...state.messages,
-        [chatId]: (state.messages[chatId] ?? []).map(m => (m.id === tempId ? msg : m)),
+        // The realtime INSERT for our own row can beat the insert response.
+        // Drop that copy too so the bubble never appears twice.
+        [chatId]: (state.messages[chatId] ?? [])
+          .filter(m => m.id !== tempId && m.id !== msg.id)
+          .concat(msg),
       },
     }));
+    queuePersist(chatId);
   },
 
   removeOptimistic(chatId, tempId) {
@@ -110,41 +179,81 @@ export const useChatStore = create<ChatState>((set, get) => ({
         [chatId]: (state.messages[chatId] ?? []).filter(m => m.id !== tempId),
       },
     }));
+    queuePersist(chatId);
   },
 
   applyIncoming(chatId, msg, fromUser) {
     const list = get().messages[chatId];
     set(state => ({
-      messages: list ? { ...state.messages, [chatId]: [...list, msg] } : state.messages,
+      messages: list
+        ? {
+            ...state.messages,
+            [chatId]: list.some(m => m.id === msg.id) ? list : [...list, msg],
+          }
+        : state.messages,
       chats: upsertChatFromMessage(state.chats, chatId, msg, fromUser).map(c =>
         c.id === chatId && msg.senderId !== fromUser?.id ? { ...c, unread: c.unread } : c
       ),
     }));
+    if (list) {
+      queuePersist(chatId);
+      cacheChats(get().chats);
+    }
   },
 
   applyUpdate(chatId, msg) {
-    set(state => ({
-      messages: state.messages[chatId]
-        ? {
-            ...state.messages,
-            [chatId]: state.messages[chatId].map(m =>
-              m.id === msg.id ? { ...m, ...msg, localUri: m.localUri } : m
-            ),
+    let messagesChanged = false;
+    let chatsChanged = false;
+    set(state => {
+      const current = state.messages[chatId];
+      let nextMessages = state.messages;
+      if (current) {
+        const index = current.findIndex(message => message.id === msg.id);
+        if (index >= 0) {
+          const previous = current[index];
+          const merged = mergeMessage(previous, msg);
+          if (merged !== previous) {
+            const next = current.slice();
+            next[index] = merged;
+            nextMessages = { ...state.messages, [chatId]: next };
+            messagesChanged = true;
           }
-        : state.messages,
-      chats: state.chats.map(c => {
-        if (c.id !== chatId || c.lastMessage?.id !== msg.id) return c;
-        return {
-          ...c,
-          lastMessage: {
-            ...c.lastMessage,
-            text: msg.text,
-            kind: msg.kind,
-            deleted: !!msg.deletedAt,
-          },
-        };
-      }),
-    }));
+        }
+      }
+
+      let nextChats = state.chats;
+      const chat = state.chats.find(c => c.id === chatId);
+      const last = chat?.lastMessage;
+      if (
+        chat &&
+        last?.id === msg.id &&
+        (last.text !== msg.text ||
+          last.kind !== msg.kind ||
+          last.viewLimit !== msg.viewLimit ||
+          last.deleted !== !!msg.deletedAt)
+      ) {
+        nextChats = state.chats.map(c =>
+          c.id === chatId
+            ? {
+                ...c,
+                lastMessage: {
+                  ...last,
+                  text: msg.text,
+                  kind: msg.kind,
+                  viewLimit: msg.viewLimit,
+                  deleted: !!msg.deletedAt,
+                },
+              }
+            : c
+        );
+        chatsChanged = true;
+      }
+
+      if (!messagesChanged && !chatsChanged) return state;
+      return { messages: nextMessages, chats: nextChats };
+    });
+    if (messagesChanged) queuePersist(chatId);
+    if (chatsChanged) cacheChats(get().chats);
   },
 
   removeMessage(chatId, messageId) {
@@ -166,6 +275,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
                   senderId: prev.senderId,
                   createdAt: prev.createdAt,
                   kind: prev.kind,
+                  viewLimit: prev.viewLimit,
                   deleted: !!prev.deletedAt,
                 }
               : null,
@@ -173,6 +283,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }),
       };
     });
+    queuePersist(chatId);
+    cacheChats(get().chats);
   },
 
   applyDelivered(messageIds) {
@@ -184,6 +296,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
       return { messages };
     });
+    for (const chatId of Object.keys(get().messages)) queuePersist(chatId);
   },
 
   applyRead(chatId, _readerId) {
@@ -196,6 +309,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       },
       chats: state.chats.map(c => (c.id === chatId ? { ...c, unread: 0 } : c)),
     }));
+    queuePersist(chatId);
+    cacheChats(get().chats);
   },
 
   setTyping(chatId, isTyping) {
@@ -204,5 +319,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   reset() {
     set({ chats: [], messages: {}, typing: {}, loadedChats: {} });
+    Object.values(persistTimers).forEach(t => t && clearTimeout(t));
+    for (const key of Object.keys(persistTimers)) delete persistTimers[key];
+    clearChatCache().catch(() => {});
   },
 }));

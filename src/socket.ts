@@ -16,6 +16,14 @@ export function getSocket() {
 export function disconnectSocket() {
   channels.forEach(c => supabase.removeChannel(c));
   channels = [];
+  typingChannels.forEach(entry => {
+    try {
+      supabase.removeChannel(entry.channel);
+    } catch {
+      // best effort
+    }
+  });
+  typingChannels.clear();
 }
 
 /** Postgres row -> app Message. */
@@ -28,10 +36,26 @@ export function mapRow(m: any): Message {
     createdAt: new Date(m.created_at).getTime(),
     deliveredAt: m.delivered_at ? new Date(m.delivered_at).getTime() : null,
     readAt: m.read_at ? new Date(m.read_at).getTime() : null,
-    kind: m.kind === 'voice' ? 'voice' : 'text',
+    kind:
+      m.kind === 'voice' || m.kind === 'image' || m.kind === 'video' ? m.kind : 'text',
     audioPath: m.audio_path ?? null,
     audioDurationMs: m.audio_duration_ms ?? null,
     waveform: Array.isArray(m.audio_waveform) ? m.audio_waveform : null,
+    mediaPath: m.media_path ?? null,
+    mediaKind: m.media_kind === 'image' || m.media_kind === 'video' ? m.media_kind : null,
+    mediaThumbPath: m.media_thumb_path ?? null,
+    mediaWidth: m.media_width ?? null,
+    mediaHeight: m.media_height ?? null,
+    mediaDurationMs: m.media_duration_ms ?? null,
+    backdrop: m.media_backdrop ?? null,
+    musicPath: m.music_path ?? null,
+    musicUrl: m.music_url ?? null,
+    musicTitle: m.music_title ?? null,
+    musicArtist: m.music_artist ?? null,
+    musicArt: m.music_art ?? null,
+    viewLimit: m.view_limit ?? 0,
+    viewCount: m.view_count ?? 0,
+    consumedAt: m.consumed_at ? new Date(m.consumed_at).getTime() : null,
     deletedAt: m.deleted_at ? new Date(m.deleted_at).getTime() : null,
   };
 }
@@ -61,9 +85,59 @@ export const markRead = async (chatId: string) => {
   await api.markRead(chatId);
 };
 
-export const sendTyping = (_chatId: string, _isTyping: boolean) => {
-  // Typing indicators can be added with Supabase Presence later if needed.
+export const sendTyping = (chatId: string, isTyping: boolean, userId?: string) => {
+  if (!userId) return;
+  const entry = getTypingChannel(chatId);
+  entry.channel
+    .send?.({ type: 'broadcast', event: 'typing', payload: { chatId, userId, isTyping } })
+    .catch(() => {});
 };
+
+/** ── Typing broadcast ───────────────────────────────────────────────── */
+
+type TypingListener = (userId: string, isTyping: boolean) => void;
+
+/** Per-chat channel; created lazily, removed once the last listener leaves. */
+const typingChannels = new Map<string, { channel: any; listeners: Set<TypingListener> }>();
+
+/**
+ * Live typing from the other side. The channel joins the moment either side
+ * needs it (sending or receiving) and is dropped when a room's last listener
+ * unsubscribes, so a chat left open in the list costs nothing.
+ */
+function getTypingChannel(chatId: string) {
+  let entry = typingChannels.get(chatId);
+  if (!entry) {
+    const listeners = new Set<TypingListener>();
+    const channel = supabase
+      .channel(`typing:${chatId}`, { config: { broadcast: { self: false } } })
+      .on('broadcast', { event: 'typing' }, ({ payload }: { payload: any }) => {
+        const userId = String(payload?.userId ?? '');
+        if (!userId) return;
+        listeners.forEach(listener => listener(userId, payload.isTyping !== false));
+      })
+      .subscribe();
+    entry = { channel, listeners };
+    typingChannels.set(chatId, entry);
+  }
+  return entry;
+}
+
+export function subscribeToTyping(chatId: string, onTyping: TypingListener): () => void {
+  const entry = getTypingChannel(chatId);
+  entry.listeners.add(onTyping);
+  return () => {
+    entry.listeners.delete(onTyping);
+    if (entry.listeners.size === 0) {
+      try {
+        supabase.removeChannel(entry.channel);
+      } catch {
+        // best effort — the channel may have died on its own
+      }
+      typingChannels.delete(chatId);
+    }
+  };
+}
 
 export type IncomingMessage = { message: Message; chat: { id: string }; from: User };
 
@@ -131,3 +205,4 @@ export function subscribeToAllMessages(onEvent: (e: RealtimeMessage) => void) {
     supabase.removeChannel(channel);
   };
 }
+
