@@ -13,7 +13,6 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import kotlin.concurrent.thread
-import kotlin.math.min
 import kotlin.math.sqrt
 
 /**
@@ -32,10 +31,10 @@ class LivonMicModule(private val reactContext: ReactApplicationContext) :
 
   override fun getName(): String = "LivonMic"
 
-  @Volatile private var metering = false;
+  @Volatile private var metering = false
 
   private val SOURCE = MediaRecorder.AudioSource.VOICE_COMMUNICATION
-  private const val RATE = 44100
+  private val RATE = 44100
 
   /** RMS raised past unity so normal speech reaches the bright tiers. */
   private val GAIN = 6.0
@@ -55,7 +54,7 @@ class LivonMicModule(private val reactContext: ReactApplicationContext) :
       return
     }
 
-    val window = min(2048, 1024)
+    val window = 1024
     val buf = ShortArray(window)
     val record: AudioRecord
     try {
