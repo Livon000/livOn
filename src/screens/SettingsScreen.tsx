@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
-  Image,
   ScrollView,
   StyleSheet,
   Text,
@@ -10,17 +10,36 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { launchImageLibrary } from 'react-native-image-picker';
+import { launchCamera, launchImageLibrary } from 'react-native-image-picker';
 import { api, ApiError } from '../api';
 import { useSession } from '../SessionContext';
+import { pickerErrorText } from '../media';
 import { Avatar } from '../ui';
 import { colors, glow } from '../theme';
+import { UPDATER_AVAILABLE, getCurrentVersion, requestUpdateCheck } from '../updates';
+import AvatarSheet from '../components/AvatarSheet';
 
-export default function SettingsScreen({ navigation }: any) {
+/** Shared image-picker options: a single compressed JPEG for the avatar. */
+const PICK_OPTIONS = {
+  mediaType: 'photo' as const,
+  quality: 0.8 as const,
+  selectionLimit: 1,
+};
+
+export default function SettingsScreen() {
   const { user, updateUser, signOut } = useSession();
   const [name, setName] = useState(user?.name ?? '');
   const [about, setAbout] = useState(user?.about ?? '');
   const [saving, setSaving] = useState(false);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [sheetVisible, setSheetVisible] = useState(false);
+  const [version, setVersion] = useState('');
+
+  useEffect(() => {
+    getCurrentVersion()
+      .then(current => setVersion(current.versionName))
+      .catch(() => {});
+  }, []);
 
   const save = async () => {
     setSaving(true);
@@ -35,11 +54,21 @@ export default function SettingsScreen({ navigation }: any) {
     }
   };
 
-  const pickPhoto = async () => {
-    const res = await launchImageLibrary({ mediaType: 'photo', quality: 0.8, selectionLimit: 1 });
-    if (res.didCancel || !res.assets?.length) return;
-    const asset = res.assets[0];
+  /** The native uploader surfaces raw "HTTP …" messages — show something human. */
+  const readableUploadError = (e: unknown): string => {
+    const message = e instanceof Error ? e.message : '';
+    if (message.startsWith('HTTP ')) return 'The server rejected the upload. Try again.';
+    return message || 'Try again';
+  };
+
+  /** Uploads a picked image and refreshes the session user. */
+  const applyPhoto = async (asset: {
+    uri?: string | null;
+    fileName?: string | null;
+    type?: string | null;
+  }) => {
     if (!asset.uri) return;
+    setPhotoBusy(true);
     try {
       const { user: updated } = await api.uploadPhoto(
         asset.uri,
@@ -48,7 +77,52 @@ export default function SettingsScreen({ navigation }: any) {
       );
       updateUser(updated);
     } catch (e) {
-      Alert.alert('Upload failed', e instanceof ApiError ? e.message : 'Try again');
+      Alert.alert('Upload failed', readableUploadError(e));
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
+
+  const pickFromLibrary = async () => {
+    setSheetVisible(false);
+    try {
+      const res = await launchImageLibrary(PICK_OPTIONS);
+      if (res.didCancel || !res.assets?.length) return;
+      if (res.errorCode) {
+        Alert.alert('Could not open gallery', pickerErrorText(res.errorCode, res.errorMessage));
+        return;
+      }
+      await applyPhoto(res.assets[0]);
+    } catch (e) {
+      Alert.alert('Could not open gallery', e instanceof Error ? e.message : 'Try again');
+    }
+  };
+
+  const takePhoto = async () => {
+    setSheetVisible(false);
+    try {
+      const res = await launchCamera({ ...PICK_OPTIONS, cameraType: 'back', saveToPhotos: false });
+      if (res.didCancel || !res.assets?.length) return;
+      if (res.errorCode) {
+        Alert.alert('Could not open camera', pickerErrorText(res.errorCode, res.errorMessage));
+        return;
+      }
+      await applyPhoto(res.assets[0]);
+    } catch (e) {
+      Alert.alert('Could not open camera', e instanceof Error ? e.message : 'Try again');
+    }
+  };
+
+  const removePhoto = async () => {
+    setSheetVisible(false);
+    setPhotoBusy(true);
+    try {
+      const { user: updated } = await api.updateMe({ photoUrl: null });
+      updateUser(updated);
+    } catch (e) {
+      Alert.alert('Could not remove photo', readableUploadError(e));
+    } finally {
+      setPhotoBusy(false);
     }
   };
 
@@ -59,7 +133,7 @@ export default function SettingsScreen({ navigation }: any) {
         text: 'Sign out',
         style: 'destructive',
         onPress: () => {
-          void signOut();
+          signOut();
         },
       },
     ]);
@@ -71,9 +145,22 @@ export default function SettingsScreen({ navigation }: any) {
         <Text style={styles.headerTitle}>Settings</Text>
       </View>
       <ScrollView contentContainerStyle={styles.body}>
-        <TouchableOpacity style={styles.photoWrap} onPress={pickPhoto} activeOpacity={0.8}>
-          <Avatar user={user} size={110} />
-          <Text style={styles.photoHint}>Tap to change photo</Text>
+        <TouchableOpacity
+          style={styles.photoWrap}
+          onPress={() => setSheetVisible(true)}
+          disabled={photoBusy}
+          activeOpacity={0.8}>
+          <View>
+            <Avatar user={user} size={110} />
+            {photoBusy && (
+              <View style={styles.photoOverlay}>
+                <ActivityIndicator color={colors.accent} size="large" />
+              </View>
+            )}
+          </View>
+          <Text style={styles.photoHint}>
+            {photoBusy ? 'Uploading…' : 'Tap to change photo'}
+          </Text>
         </TouchableOpacity>
 
         <Text style={styles.label}>Name</Text>
@@ -101,6 +188,19 @@ export default function SettingsScreen({ navigation }: any) {
           <Text style={styles.readonlyText}>{user?.email || user?.phone}</Text>
         </View>
 
+        {UPDATER_AVAILABLE && (
+          <>
+            <Text style={styles.label}>App</Text>
+            <TouchableOpacity style={styles.update} onPress={requestUpdateCheck} activeOpacity={0.8}>
+              <View style={styles.updateBody}>
+                <Text style={styles.updateTitle}>Check for updates</Text>
+                <Text style={styles.updateHint}>livOn {version || '…'}</Text>
+              </View>
+              <Text style={styles.updateChevron}>›</Text>
+            </TouchableOpacity>
+          </>
+        )}
+
         <TouchableOpacity style={styles.save} onPress={save} disabled={saving} activeOpacity={0.85}>
           <Text style={styles.saveText}>{saving ? 'Saving…' : 'Save profile'}</Text>
         </TouchableOpacity>
@@ -109,6 +209,15 @@ export default function SettingsScreen({ navigation }: any) {
           <Text style={styles.signOutText}>Sign out</Text>
         </TouchableOpacity>
       </ScrollView>
+
+      <AvatarSheet
+        visible={sheetVisible}
+        hasPhoto={!!user?.photoUrl}
+        onClose={() => setSheetVisible(false)}
+        onCamera={takePhoto}
+        onLibrary={pickFromLibrary}
+        onRemove={removePhoto}
+      />
     </SafeAreaView>
   );
 }
@@ -125,6 +234,17 @@ const styles = StyleSheet.create({
   headerTitle: { color: colors.accent, fontSize: 22, fontWeight: '800', letterSpacing: 3, textShadowColor: colors.accent, textShadowRadius: 12 },
   body: { padding: 22, paddingBottom: 60 },
   photoWrap: { alignItems: 'center', marginBottom: 10 },
+  photoOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    borderRadius: 55,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(2, 4, 10, 0.55)',
+  },
   photoHint: { color: colors.link, marginTop: 14, fontSize: 13, letterSpacing: 1 },
   label: { color: colors.accent, fontSize: 12, fontWeight: '700', marginTop: 24, marginBottom: 6, letterSpacing: 2 },
   input: {
@@ -140,6 +260,20 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   readonlyText: { fontSize: 17, color: colors.subtext },
+  update: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: colors.borderGlow,
+    backgroundColor: colors.panel,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  updateBody: { flex: 1 },
+  updateTitle: { color: colors.text, fontSize: 15, fontWeight: '600' },
+  updateHint: { color: colors.subtext, fontSize: 12, marginTop: 2 },
+  updateChevron: { color: colors.subtext, fontSize: 24, marginLeft: 8 },
   save: {
     marginTop: 36,
     backgroundColor: colors.accent,
