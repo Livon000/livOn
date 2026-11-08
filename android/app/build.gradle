@@ -83,8 +83,8 @@ android {
         applicationId "com.livon"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode 17
+        versionName "1.0.16"
         // Allow plain-HTTP calls to the local dev API server (10.0.2.2 = host machine).
         manifestPlaceholders = [usesCleartextTraffic: "true"]
     }
@@ -108,11 +108,28 @@ android {
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
         }
     }
+
+    // One APK per CPU architecture keeps each update download small enough for
+    // Supabase Storage (50 MB cap). The universal APK is still built for
+    // plugging the phone in and running `adb install`.
+    splits {
+        abi {
+            enable true
+            reset()
+            include "armeabi-v7a", "arm64-v8a", "x86", "x86_64"
+            universalApk true
+        }
+    }
 }
 
 dependencies {
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
+
+    // Corom Chats QR: ZXing encodes the invite PNG; Google's Code Scanner
+    // provides the camera UI without needing the CAMERA permission.
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
 
     if (hermesEnabled.toBoolean()) {
         implementation("com.facebook.react:hermes-android")

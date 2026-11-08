@@ -1,13 +1,16 @@
 {
   "name": "livOn",
-  "version": "0.0.1",
+  "version": "1.0.16",
   "private": true,
   "scripts": {
     "android": "react-native run-android",
     "ios": "react-native run-ios",
     "lint": "eslint .",
     "start": "react-native start",
-    "test": "jest"
+    "test": "jest",
+    "release": "bash tools/release-android.sh",
+    "release:minor": "bash tools/release-android.sh --minor",
+    "release:major": "bash tools/release-android.sh --major"
   },
   "dependencies": {
     "@react-native-async-storage/async-storage": "^3.1.1",

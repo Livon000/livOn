@@ -8,6 +8,7 @@ import {
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { SessionProvider } from './src/SessionContext';
 import RootNavigator from './src/navigation/RootNavigator';
+import UpdateGate from './src/components/UpdateGate';
 import { flushPendingNavigation, navigationRef } from './src/navigation/navigationRef';
 import { ensureNotificationChannel } from './src/notifications';
 import { colors } from './src/theme';
@@ -40,6 +41,7 @@ export default function App() {
           onReady={flushPendingNavigation}>
           <RootNavigator />
         </NavigationContainer>
+        <UpdateGate />
       </SessionProvider>
     </SafeAreaProvider>
   );

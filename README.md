@@ -95,3 +95,109 @@ To learn more about React Native, take a look at the following resources:
 - [Learn the Basics](https://reactnative.dev/docs/getting-started) - a **guided tour** of the React Native **basics**.
 - [Blog](https://reactnative.dev/blog) - read the latest official React Native **Blog** posts.
 - [`@facebook/react-native`](https://github.com/facebook/react-native) - the Open Source; GitHub **repository** for React Native.
+
+# Android releases and in-app updates
+
+livOn is distributed as a direct APK, not through Google Play. On launch, and
+when the app returns to the foreground after six hours, it fetches
+`latest.json` from the public Supabase Storage bucket `app-updates`, compares
+`versionCode` with the installed build, and shows an update sheet. Tapping
+**Update now** downloads the APK for the phone's CPU architecture and opens
+Android's package installer. Android always asks the user to confirm the
+install.
+
+The first update also needs the **Install unknown apps** permission for livOn
+(Android Settings → Apps → livOn → Install unknown apps). The app opens that
+screen automatically when it is needed.
+
+## Publish a new version
+
+```sh
+npm run release -- --notes "What changed in this build"
+```
+
+This command:
+
+1. bumps `versionCode` and the patch version in `android/app/build.gradle`
+   and `package.json`,
+2. builds signed release APKs split by CPU architecture,
+3. uploads the APKs and a new `latest.json` to Supabase Storage,
+4. removes APKs for older versions to stay inside the storage quota.
+
+Add `--install` to also install the universal APK on the connected phone.
+
+Other options:
+
+```sh
+npm run release -- --minor --notes "New feature"
+npm run release -- --major --notes "Big redesign"
+npm run release -- --version 2.0.0 --mandatory --notes "Required security update"
+```
+
+A `--mandatory` update hides the Later button. Users still confirm the Android
+install prompt.
+
+## Requirements
+
+- Supabase CLI logged in (`npx supabase login`) or `SUPABASE_SERVICE_ROLE_KEY`
+  set in the environment.
+- `jq`.
+- A connected Android phone for `--install` (optional).
+- The Supabase Storage bucket `app-updates` must exist and be public. The free
+  plan caps each file at 50 MB; the per-ABI APKs are about 22–30 MB.
+
+## Signing
+
+> **Important:** the current release build is signed with
+> `android/app/debug.keystore`. That key is not secret. Anyone who has it can
+> sign a malicious APK that Android would accept as an update to livOn.
+>
+> Before distributing to people you do not trust, create a private release
+> keystore, update `signingConfigs.release` in `android/app/build.gradle`, and
+> keep the keystore and passwords out of git. Switching keys means existing
+> installs must be uninstalled once, because Android refuses an update signed
+> with a different key.
+
+## Files
+
+- `src/updates.ts` — manifest fetch, version/ABI helpers, native download wrapper.
+- `src/components/UpdateGate.tsx` — update sheet, progress and error states.
+- `android/app/src/main/java/com/livon/LivonUpdaterModule.kt` — download + installer.
+- `tools/release-android.sh` — build/upload/publish automation.
+
+# Corom Chats
+
+Coroms are private group chats that only exist for their members. There is no
+search, public directory or link preview: the creator mints a **single-use QR
+code for one person at a time**, and the code burns when that person scans it
+(and expires after 24 hours). Non-members cannot see the chat, its messages or
+its roster.
+
+- Entry point: the **COROMS** chip in the Chats header → **SCAN QR TO JOIN**, or
+  **＋** to create one.
+- Creator controls: the **QR** pill on their corom row, or tapping the title
+  inside the room, opens the invite screen with a generated QR and the roster.
+- Group rooms show a group avatar, member count, and sender names above received
+  bubbles.
+
+## Database contract
+
+All corom state lives in the existing `chats` / `chat_members` / `messages`
+tables, so direct chats and coroms share one message pipeline:
+
+- `chats.type = 'corom'`, plus `name` and `created_by` (`supabase/corom_chats.sql`).
+- `corom_invites` — creator-only RLS; `token` is a single-use UUID with
+  `expires_at`, `used_by` and `used_at`.
+- `create_corom(name)`, `create_corom_invite(chat_id)` (creator only) and
+  `join_corom(token)` are `SECURITY DEFINER` RPCs, mirroring `join_direct_chat`.
+- `api.chats()` filters `type = 'direct'`; coroms load through `api.coroms()`.
+
+## QR implementation
+
+No camera or SVG dependency is involved:
+
+- `android/app/src/main/java/com/livon/LivonQrModule.kt` encodes invites with
+  ZXing core into a PNG in the app cache (`generate`), and opens Google's Code
+  Scanner UI for scanning (`scan`, no CAMERA permission required).
+- `src/qr.ts` wraps the module and accepts either a bare token or
+  `livon://join-corom?token=…`.
