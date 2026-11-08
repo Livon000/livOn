@@ -4,6 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { supabase } from './supabase';
 import { api, type User } from './api';
 import { registerForPush, unregisterPush } from './notifications';
+import { startPresence, stopPresence } from './socket';
 import { openChat, parseChatDeepLink } from './navigation/openChat';
 
 type Session = {
@@ -113,6 +114,14 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       subscription.unsubscribe();
     };
   }, []);
+
+  // "Ready to Project": join the presence channel while signed in. The
+  // cleanup on user change also covers sign-out (user becomes null).
+  useEffect(() => {
+    if (!user?.id) return;
+    startPresence(user.id);
+    return () => stopPresence();
+  }, [user?.id]);
 
   const value = useMemo<Session>(
     () => ({

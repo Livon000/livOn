@@ -24,6 +24,7 @@ export function disconnectSocket() {
     }
   });
   typingChannels.clear();
+  stopPresence();
 }
 
 /** Postgres row -> app Message. */
@@ -206,3 +207,100 @@ export function subscribeToAllMessages(onEvent: (e: RealtimeMessage) => void) {
   };
 }
 
+/** ── Presence ("Ready to Project") ──────────────────────────────────── */
+
+/** Per-member state on the presence channel. */
+export type PresenceState = {
+  /** App is open and reachable — the "ghost dot" tier. */
+  ready: boolean;
+  /** Reserved for Shadow Call: set while a call is in progress. */
+  inCall: boolean;
+};
+
+let presenceChannel: any = null;
+let presenceUserId: string | null = null;
+let presenceFlags: PresenceState = { ready: true, inCall: false };
+const presenceListeners = new Set<(states: Record<string, PresenceState>) => void>();
+
+/** `presenceState()` is keyed by the presence key (== user id). */
+function presenceSnapshot(): Record<string, PresenceState> {
+  const states: Record<string, PresenceState> = {};
+  const raw = (presenceChannel?.presenceState?.() ?? {}) as Record<string, any[]>;
+  for (const [key, metas] of Object.entries(raw)) {
+    const meta = (metas as any[])?.[metas.length - 1];
+    if (!meta || typeof meta !== 'object') continue;
+    states[key] = {
+      ready: meta.ready !== false,
+      inCall: meta.inCall === true,
+    };
+  }
+  return states;
+}
+
+function emitPresence() {
+  const snapshot = presenceSnapshot();
+  presenceListeners.forEach(listener => {
+    try {
+      listener(snapshot);
+    } catch {
+      // a broken screen must not kill the channel
+    }
+  });
+}
+
+/**
+ * Joins the app-wide presence channel and starts tracking under `userId`.
+ * Idempotent: calling again with the same id is a no-op, with a new id
+ * re-joins (sign-out → sign-in). When the app drops, Supabase removes the
+ * member automatically — no server-side last_seen needed.
+ */
+export function startPresence(userId: string) {
+  if (presenceChannel && presenceUserId === userId) return;
+  stopPresence();
+  presenceUserId = userId;
+  presenceFlags = { ready: true, inCall: false };
+  presenceChannel = supabase.channel('presence:livon', {
+    config: { presence: { key: userId } },
+  });
+  presenceChannel
+    .on('presence', { event: 'sync' }, emitPresence)
+    .on('presence', { event: 'join' }, () => emitPresence())
+    .on('presence', { event: 'leave' }, () => emitPresence())
+    .subscribe((status: any) => {
+      if (status === 'SUBSCRIBED') {
+        presenceChannel?.track(presenceFlags);
+        emitPresence();
+      }
+    });
+}
+
+export function stopPresence() {
+  if (!presenceChannel) return;
+  try {
+    supabase.removeChannel(presenceChannel);
+  } catch {
+    // best effort
+  }
+  presenceChannel = null;
+  presenceUserId = null;
+}
+
+/** Flags are additive; future callers pass `{ inCall: true }` before a ring. */
+export function setPresenceFlags(partial: Partial<PresenceState>) {
+  presenceFlags = { ...presenceFlags, ...partial };
+  if (presenceChannel) {
+    presenceChannel.track(presenceFlags);
+    emitPresence();
+  }
+}
+
+/** Registers a snapshot listener and fires it once with the current state. */
+export function subscribeToPresence(
+  onChange: (states: Record<string, PresenceState>) => void
+): () => void {
+  presenceListeners.add(onChange);
+  onChange(presenceSnapshot());
+  return () => {
+    presenceListeners.delete(onChange);
+  };
+}

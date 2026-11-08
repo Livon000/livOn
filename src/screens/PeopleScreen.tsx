@@ -11,13 +11,16 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import { api, type User } from '../api';
 import { useChatStore } from '../chatStore';
+import { subscribeToPresence, type PresenceState } from '../socket';
 import { Avatar } from '../ui';
+import { AvatarSilhouette } from '../call/AvatarSilhouette';
 import { colors } from '../theme';
 
 export default function PeopleScreen({ navigation }: any) {
   const [users, setUsers] = useState<User[]>([]);
   const [q, setQ] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [presence, setPresence] = useState<Record<string, PresenceState>>({});
   const ensureChat = useChatStore(s => s.ensureChat);
 
   const load = useCallback(async (query = '') => {
@@ -40,6 +43,10 @@ export default function PeopleScreen({ navigation }: any) {
     return () => clearTimeout(t);
   }, [q, load]);
 
+  // Whose consciousness is ready to project. One subscription keeps the
+  // whole list in sync; the snapshot is a fresh object each emit.
+  useEffect(() => subscribeToPresence(snap => setPresence({ ...snap })), []);
+
   const openChat = async (peer: User) => {
     setError(null);
     try {
@@ -50,17 +57,26 @@ export default function PeopleScreen({ navigation }: any) {
     }
   };
 
-  const renderItem = ({ item }: { item: User }) => (
-    <TouchableOpacity style={styles.row} onPress={() => openChat(item)} activeOpacity={0.7}>
-      <Avatar user={item} size={48} />
-      <View style={styles.rowBody}>
-        <Text style={styles.name}>{item.name?.trim() || item.email || 'Unnamed'}</Text>
-        <Text style={styles.about} numberOfLines={1}>
-          {item.about || item.email || item.phone}
-        </Text>
-      </View>
-    </TouchableOpacity>
-  );
+  const renderItem = ({ item }: { item: User }) => {
+    const ready = presence[item.id]?.ready === true;
+    return (
+      <TouchableOpacity style={styles.row} onPress={() => openChat(item)} activeOpacity={0.7}>
+        <Avatar user={item} size={48} />
+        <View style={styles.rowBody}>
+          <Text style={styles.name}>{item.name?.trim() || item.email || 'Unnamed'}</Text>
+          <Text style={styles.about} numberOfLines={1}>
+            {item.about || item.email || item.phone}
+          </Text>
+        </View>
+        {ready ? (
+          <View style={styles.readyWrap}>
+            <AvatarSilhouette seed={item.id} size={22} showRing={false} />
+            <Text style={styles.readyLabel}>READY</Text>
+          </View>
+        ) : null}
+      </TouchableOpacity>
+    );
+  };
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
@@ -125,6 +141,16 @@ const styles = StyleSheet.create({
   errorWrap: { paddingHorizontal: 16, paddingBottom: 8 },
   errorText: { color: colors.danger, fontSize: 13, lineHeight: 18 },
   rowBody: { flex: 1, marginLeft: 14 },
+  readyWrap: { alignItems: 'center', marginLeft: 10 },
+  readyLabel: {
+    color: colors.accent,
+    fontSize: 9,
+    fontWeight: '700',
+    letterSpacing: 1,
+    marginTop: 3,
+    textShadowColor: colors.accent,
+    textShadowRadius: 6,
+  },
   name: { fontSize: 16, fontWeight: '600', color: colors.text },
   about: { fontSize: 13, color: colors.subtext, marginTop: 2 },
   sep: { height: 1, backgroundColor: colors.border, marginLeft: 78 },
