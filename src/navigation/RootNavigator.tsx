@@ -20,6 +20,7 @@ import ChatRoomScreen from '../screens/ChatRoomScreen';
 import ContactProfileScreen from '../screens/ContactProfileScreen';
 import CoromsScreen from '../screens/CoromsScreen';
 import CoromInviteScreen from '../screens/CoromInviteScreen';
+import CallLayer from '../call/CallLayer';
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -129,21 +130,25 @@ export default function RootNavigator() {
   }
 
   return (
-    <Stack.Navigator screenOptions={{ headerShown: false }}>
-      {token ? (
-        <>
-          <Stack.Screen name="Home" component={AppTabs} />
-          <Stack.Screen name="ChatRoom" component={ChatRoomScreen} />
-          <Stack.Screen name="ContactProfile" component={ContactProfileScreen} />
-          <Stack.Screen name="Coroms" component={CoromsScreen} />
-          <Stack.Screen name="CoromInvite" component={CoromInviteScreen} />
-        </>
-      ) : (
-        <>
-          <Stack.Screen name="Phone" component={PhoneScreen} />
-        </>
-      )}
-    </Stack.Navigator>
+    <View style={{ flex: 1, backgroundColor: colors.bg }}>
+      <Stack.Navigator screenOptions={{ headerShown: false }}>
+        {token ? (
+          <>
+            <Stack.Screen name="Home" component={AppTabs} />
+            <Stack.Screen name="ChatRoom" component={ChatRoomScreen} />
+            <Stack.Screen name="ContactProfile" component={ContactProfileScreen} />
+            <Stack.Screen name="Coroms" component={CoromsScreen} />
+            <Stack.Screen name="CoromInvite" component={CoromInviteScreen} />
+          </>
+        ) : (
+          <>
+            <Stack.Screen name="Phone" component={PhoneScreen} />
+          </>
+        )}
+      </Stack.Navigator>
+      {/* One Shadow Call overlay for the whole app, above every screen. */}
+      <CallLayer />
+    </View>
   );
 }
 

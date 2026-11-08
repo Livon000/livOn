@@ -18,6 +18,8 @@ class MainApplication : Application(), ReactApplication {
           add(LivonNotificationsPackage())
           // Voice-note recording and playback (MediaRecorder / MediaPlayer).
           add(LivonAudioPackage())
+          // Live mic level metering for Shadow Call's speaking auras.
+          add(LivonMicPackage())
           // Photo/video/audio picking, native uploads and the media viewer.
           add(LivonMediaPackage())
           // In-app APK updates (download + system installer).

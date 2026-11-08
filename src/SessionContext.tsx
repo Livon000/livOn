@@ -5,6 +5,7 @@ import { supabase } from './supabase';
 import { api, type User } from './api';
 import { registerForPush, unregisterPush } from './notifications';
 import { startPresence, stopPresence } from './socket';
+import { startCallRuntime, stopCallRuntime } from './call/callSignaling';
 import { openChat, parseChatDeepLink } from './navigation/openChat';
 
 type Session = {
@@ -120,8 +121,12 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!user?.id) return;
     startPresence(user.id);
-    return () => stopPresence();
-  }, [user?.id]);
+    startCallRuntime(user.id, user.name || 'livOn');
+    return () => {
+      stopPresence();
+      stopCallRuntime();
+    };
+  }, [user?.id, user?.name]);
 
   const value = useMemo<Session>(
     () => ({

@@ -32,6 +32,7 @@ import { mergeMessage, sameMessage } from '../messageReconcile';
 import { haptic } from '../haptics';
 import { colors, formatDayDivider, formatTime, gradients, glow } from '../theme';
 import { sendMessage, markRead, sendTyping, subscribeToChat, subscribeToTyping } from '../socket';
+import { startCall } from '../call/callSignaling';
 import { api, ApiError, signedMediaUrl, type MediaMusic, type Message, type User } from '../api';
 import {
   pickMedia,
@@ -1080,6 +1081,17 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           </View>
           {isCorom ? <Text style={styles.headerQr}>▣</Text> : null}
         </TouchableOpacity>
+        {!isCorom && peer?.id ? (
+          <TouchableOpacity
+            onPress={() => {
+              haptic('medium');
+              startCall({ id: peer.id, name: title }, chatId);
+            }}
+            activeOpacity={0.7}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 6 }}>
+            <Text style={styles.callGlyph}>◈</Text>
+          </TouchableOpacity>
+        ) : null}
       </LinearGradient>
 
       <KeyboardAvoidingView
@@ -1268,6 +1280,13 @@ const styles = StyleSheet.create({
   headerTitle: { color: colors.text, fontSize: 17, fontWeight: '700', letterSpacing: 0.3 },
   headerSub: { color: colors.accent, fontSize: 12, marginTop: 1, letterSpacing: 0.5 },
   headerQr: { color: colors.accent, fontSize: 18, marginLeft: 10, opacity: 0.75 },
+  callGlyph: {
+    color: colors.accent,
+    fontSize: 22,
+    paddingHorizontal: 4,
+    textShadowColor: colors.accent,
+    textShadowRadius: 10,
+  },
   listContent: {
     flexGrow: 1,
     paddingVertical: 10,
