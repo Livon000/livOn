@@ -66,6 +66,10 @@ yarn-error.log
 # testing
 /coverage
 
+# Release artifacts (APKs + latest.json are uploaded, not committed)
+/dist/
+*.apk
+
 # Yarn
 .yarn/*
 !.yarn/patches
