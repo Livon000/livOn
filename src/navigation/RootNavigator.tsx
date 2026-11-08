@@ -18,6 +18,8 @@ import PeopleScreen from '../screens/PeopleScreen';
 import SettingsScreen from '../screens/SettingsScreen';
 import ChatRoomScreen from '../screens/ChatRoomScreen';
 import ContactProfileScreen from '../screens/ContactProfileScreen';
+import CoromsScreen from '../screens/CoromsScreen';
+import CoromInviteScreen from '../screens/CoromInviteScreen';
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -133,6 +135,8 @@ export default function RootNavigator() {
           <Stack.Screen name="Home" component={AppTabs} />
           <Stack.Screen name="ChatRoom" component={ChatRoomScreen} />
           <Stack.Screen name="ContactProfile" component={ContactProfileScreen} />
+          <Stack.Screen name="Coroms" component={CoromsScreen} />
+          <Stack.Screen name="CoromInvite" component={CoromInviteScreen} />
         </>
       ) : (
         <>

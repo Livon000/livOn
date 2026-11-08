@@ -23,10 +23,25 @@ import { TypewriterText } from '../components/TypewriterText';
 import { VoiceBubble } from '../components/VoiceBubble';
 import VoiceRecordingOrb from '../components/VoiceRecordingOrb';
 import MessageActions from '../components/MessageActions';
+import MediaBubble from '../components/MediaBubble';
+import { CoromAvatar } from '../components/CoromAvatar';
+import MediaSheet from '../components/MediaSheet';
+import MediaComposer from '../components/MediaComposer';
+import ShimmerSheen from '../components/ShimmerSheen';
+import { mergeMessage, sameMessage } from '../messageReconcile';
 import { haptic } from '../haptics';
 import { colors, formatDayDivider, formatTime, gradients, glow } from '../theme';
-import { sendMessage, markRead, sendTyping, subscribeToChat } from '../socket';
-import { api, ApiError, type Message, type User } from '../api';
+import { sendMessage, markRead, sendTyping, subscribeToChat, subscribeToTyping } from '../socket';
+import { api, ApiError, signedMediaUrl, type MediaMusic, type Message, type User } from '../api';
+import {
+  pickMedia,
+  openViewer,
+  supportsMedia,
+  type MediaKind,
+  type MediaSource,
+  type PickedMedia,
+} from '../media';
+import { mediaLabel } from '../messageText';
 import {
   cancelRecording,
   deleteRecording,
@@ -39,6 +54,24 @@ import {
   supportsVoice,
   type Take,
 } from '../audio';
+
+const NO_MEDIA = {
+  mediaPath: null,
+  mediaKind: null,
+  mediaThumbPath: null,
+  mediaWidth: null,
+  mediaHeight: null,
+  mediaDurationMs: null,
+  backdrop: null,
+  musicPath: null,
+  musicUrl: null,
+  musicTitle: null,
+  musicArtist: null,
+  musicArt: null,
+  viewLimit: 0,
+  viewCount: 0,
+  consumedAt: null,
+} as const;
 
 function Ticks({ msg }: { msg: Message }) {
   if (msg.readAt) {
@@ -63,17 +96,158 @@ function MicIcon({ color }: { color: string }) {
     </View>
   );
 }
+
+const EMPTY_MESSAGES: Message[] = [];
+
+type MessageRowProps = {
+  item: Message;
+  previous: Message | undefined;
+  mine: boolean;
+  animate: boolean;
+  senderName: string | null;
+  onMediaPress: (item: Message) => void;
+  onLongPress: (item: Message) => void;
+  onAnimated: (id: string) => void;
+  onRetryVoice: (message: Message) => void;
+};
+
+/**
+ * One bubble. Kept outside the screen and memoized so a header update, a read
+ * receipt, or a store change for another chat cannot repaint the whole list.
+ */
+const MessageRow = React.memo(function MessageRowContent({
+  item,
+  previous,
+  mine,
+  animate,
+  senderName,
+  onMediaPress,
+  onLongPress,
+  onAnimated,
+  onRetryVoice,
+}: MessageRowProps) {
+  const showDivider =
+    !previous ||
+    new Date(previous.createdAt).toDateString() !== new Date(item.createdAt).toDateString();
+  const deleted = !!item.deletedAt;
+  const media = item.kind === 'image' || item.kind === 'video';
+
+  return (
+    <>
+      {showDivider ? (
+        <View style={styles.dividerWrap}>
+          <View style={styles.divider}>
+            <Text style={styles.dividerText}>{formatDayDivider(item.createdAt)}</Text>
+          </View>
+        </View>
+      ) : null}
+      <View style={[styles.bubbleRow, mine ? styles.rowRight : styles.rowLeft]}>
+        <Pressable
+          onPress={media ? () => onMediaPress(item) : undefined}
+          onLongPress={() => onLongPress(item)}
+          delayLongPress={320}
+          style={({ pressed }) => [styles.bubblePress, pressed && styles.bubblePressed]}>
+          <LinearGradient
+            colors={
+              deleted
+                ? gradients.bubbleDeleted
+                : item.kind === 'voice' || media
+                ? gradients.voiceGlass
+                : mine
+                ? gradients.bubbleMine
+                : gradients.bubbleTheirs
+            }
+            start={{ x: 0, y: 0 }}
+            end={{ x: 0, y: 1 }}
+            style={[
+              styles.bubble,
+              mine ? styles.bubbleMine : styles.bubbleTheirs,
+              item.kind === 'voice' && !deleted && styles.bubbleVoice,
+              media && !deleted && styles.bubbleMedia,
+              deleted && styles.bubbleTombstone,
+            ]}>
+            {senderName && !deleted ? (
+              <Text style={styles.senderName} numberOfLines={1}>
+                {senderName}
+              </Text>
+            ) : null}
+            {deleted ? (
+              <View style={styles.tombstone}>
+                <Text style={styles.tombstoneGlyph}>{item.kind === 'voice' ? '🧠' : '⌫'}</Text>
+                <Text style={styles.tombstoneText}>
+                  {item.kind === 'voice' ? 'Neural Drop deleted' : 'This message was deleted'}
+                </Text>
+              </View>
+            ) : item.kind === 'voice' ? (
+              <VoiceBubble message={item} mine={mine} onRetry={onRetryVoice} />
+            ) : media ? (
+              <MediaBubble message={item} mine={mine} />
+            ) : animate ? (
+              <TypewriterText
+                text={item.text}
+                animate
+                style={styles.bubbleText}
+                onDone={() => onAnimated(item.id)}
+              />
+            ) : (
+              <Text style={styles.bubbleText}>{item.text}</Text>
+            )}
+            <View style={styles.meta}>
+              <Text style={styles.metaTime}>{formatTime(item.createdAt)}</Text>
+              {mine && !deleted ? <Ticks msg={item} /> : null}
+              {mine && deleted ? <Text style={[styles.tick, styles.tickDeleted]}>✓</Text> : null}
+            </View>
+            {!deleted && item.kind === 'text' ? <ShimmerSheen mine={mine} seed={item.id} /> : null}
+          </LinearGradient>
+        </Pressable>
+      </View>
+    </>
+  );
+});
+
 export default function ChatRoomScreen({ route, navigation }: any) {
-  const peer: User = route.params.peer;
+  // Notifications can open a room with no peer attached (and coroms have no
+  // single peer at all), so never assume the param exists.
+  const peer: User | null = route.params.peer ?? null;
   const chatId: string = route.params.chatId;
   const { user } = useSession();
-  const { messages, loadMessages, addOptimistic, replaceOptimistic, removeOptimistic, applyUpdate, removeMessage } = useChatStore();
-  const list = messages[chatId] ?? [];
+  /** Fetched so the header is correct even when opened from a notification. */
+  const [chatInfo, setChatInfo] = useState<{ type: 'direct' | 'corom'; name: string | null; createdBy: string | null } | null>(null);
+  const [members, setMembers] = useState<User[]>([]);
+  const isCorom = chatInfo?.type === 'corom';
+  const chatMessages = useChatStore(state => state.messages[chatId]);
+  const list = chatMessages ?? EMPTY_MESSAGES;
+  /** Inverted lists want newest-first data so the newest row is at offset 0. */
+  const displayMessages = useMemo(
+    () => (list.length > 1 ? [...list].reverse() : list),
+    [list]
+  );
+  const loadMessages = useChatStore(state => state.loadMessages);
+  const addOptimistic = useChatStore(state => state.addOptimistic);
+  const replaceOptimistic = useChatStore(state => state.replaceOptimistic);
+  const removeOptimistic = useChatStore(state => state.removeOptimistic);
+  const applyUpdate = useChatStore(state => state.applyUpdate);
+  const removeMessage = useChatStore(state => state.removeMessage);
+  const isTyping = useChatStore(state => state.typing[chatId] === true);
+  const setTyping = useChatStore(state => state.setTyping);
   const [draft, setDraft] = useState('');
   /** Bubble the long-press menu is acting on. */
   const [actionTarget, setActionTarget] = useState<Message | null>(null);
+  /** Attachment sheet. */
+  const [mediaSheet, setMediaSheet] = useState(false);
+  /** Picked file waiting in the composer. */
+  const [mediaDraft, setMediaDraft] = useState<{ media: PickedMedia; viewLimit: number } | null>(
+    null
+  );
+  const [mediaSending, setMediaSending] = useState(false);
+  const [mediaProgress, setMediaProgress] = useState(0);
+  /** The closing composer can deliver its tap to the bubble underneath. */
+  const mediaJustSent = useRef(0);
   const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const markReadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const markReadInFlight = useRef(false);
   const listRef = useRef<FlatList<Message>>(null);
+  const stickToBottom = useRef(true);
   const insets = useSafeAreaInsets();
 
   /**
@@ -130,34 +304,92 @@ export default function ChatRoomScreen({ route, navigation }: any) {
   const composerSpace = 104 + bottomInset;
 
   /**
-   * Scroll to the newest message. The list is loaded asynchronously, so this
-   * runs twice: once when the content size changes and once a moment later,
-   * after the newest row has been laid out.
+   * Inverted lists use offset 0 as the visual bottom. Scrolling there keeps
+   * the newest row visible without touching the list while the user reads back.
    */
-  const scrollToLatest = () => {
-    listRef.current?.scrollToEnd({ animated: false });
-  };
+  const scrollToLatest = useCallback(() => {
+    listRef.current?.scrollToOffset({ offset: 0, animated: false });
+  }, []);
 
-  const markAnimated = (id: string) => {
+  const onContentSizeChange = useCallback(() => {
+    if (stickToBottom.current) scrollToLatest();
+  }, [scrollToLatest]);
+
+  const onListScroll = useCallback((event: any) => {
+    // Inverted: offset 0 is the bottom, so a small offset means "at latest".
+    stickToBottom.current = event.nativeEvent.contentOffset.y < 120;
+  }, []);
+
+  const markAnimated = useCallback((id: string) => {
     setTypingIds(prev => {
+      if (!prev.has(id)) return prev;
       const next = new Set(prev);
       next.delete(id);
       return next;
     });
-  };
+  }, []);
 
   useEffect(() => {
-    loadMessages(chatId).catch(() => {});
-    markRead(chatId);
-    // Reset animation tracking when we switch to a different chat.
-    knownIds.current = new Set((messages[chatId] ?? []).map(m => m.id));
+    // Reset all per-room UI state before the cache/network snapshot arrives.
+    knownIds.current = new Set(
+      (useChatStore.getState().messages[chatId] ?? []).map(message => message.id)
+    );
     setTypingIds(new Set());
-  }, [chatId]); // eslint-disable-line react-hooks/exhaustive-deps
+    stickToBottom.current = true;
+    loadMessages(chatId).catch(() => {});
+  }, [chatId, loadMessages]);
 
-  // Mark read whenever new messages arrive while the room is open
+  // Corom rooms need their name + roster; direct rooms still want the name for
+  // notification-opened screens where `peer` was not supplied.
   useEffect(() => {
-    if (list.length) markRead(chatId);
-  }, [chatId, list.length]);
+    let alive = true;
+    api
+      .chatInfo(chatId)
+      .then(info => {
+        if (!alive) return;
+        setChatInfo(info);
+        if (info?.type === 'corom') {
+          api
+            .coromMembers(chatId)
+            .then(res => {
+              if (alive) setMembers(res.members);
+            })
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [chatId]);
+
+  // Mark read once the data is on screen, debounced so a burst of incoming
+  // messages turns into one bulk update instead of one request per bubble.
+  useEffect(() => {
+    const hasUnread = list.some(
+      message => message.senderId !== user?.id && !message.readAt && !message.deletedAt
+    );
+    if (!hasUnread || !user?.id) return;
+
+    if (markReadTimer.current) clearTimeout(markReadTimer.current);
+    markReadTimer.current = setTimeout(() => {
+      markReadTimer.current = null;
+      if (markReadInFlight.current) return;
+      markReadInFlight.current = true;
+      markRead(chatId)
+        .catch(() => {})
+        .finally(() => {
+          markReadInFlight.current = false;
+        });
+    }, 220);
+
+    return () => {
+      if (markReadTimer.current) {
+        clearTimeout(markReadTimer.current);
+        markReadTimer.current = null;
+      }
+    };
+  }, [chatId, list, user?.id]);
 
   // Realtime: incoming messages for this room, typed out live. UPDATEs carry
   // tombstones ("delete for everyone"), so they land in the same store.
@@ -166,7 +398,9 @@ export default function ChatRoomScreen({ route, navigation }: any) {
       chatId,
       (message: Message) => {
         const mine = message.senderId === user?.id;
-        const already = (useChatStore.getState().messages[chatId] ?? []).some(m => m.id === message.id);
+        const already = (useChatStore.getState().messages[chatId] ?? []).some(
+          current => current.id === message.id
+        );
 
         if (!already) {
           useChatStore.setState(state => ({
@@ -180,19 +414,46 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           // Fresh incoming message: let it type itself out.
           knownIds.current.add(message.id);
           setTypingIds(prev => new Set(prev).add(message.id));
-          markRead(chatId);
         }
       },
-      (message: Message) => applyUpdate(chatId, message)
+      (message: Message) => {
+        const existing = (useChatStore.getState().messages[chatId] ?? []).find(
+          current => current.id === message.id
+        );
+        // Reading a peer's message only changes read_at on an incoming bubble,
+        // which has no visible tick. Ignoring that event avoids a burst of
+        // no-op repaints while opening a chat full of unread messages.
+        if (
+          existing &&
+          message.senderId !== user?.id &&
+          message.readAt !== existing.readAt
+        ) {
+          const withoutRead = mergeMessage(existing, {
+            ...message,
+            readAt: existing.readAt,
+          });
+          if (sameMessage(withoutRead, existing)) return;
+        }
+        applyUpdate(chatId, message);
+      }
     );
     return unsub;
-  }, [chatId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [applyUpdate, chatId, user?.id]);
+
+  // Live typing from the peer. The store flag means *someone else's*
+  // keystrokes, so echoes of our own broadcast are dropped by id.
+  useEffect(() => {
+    return subscribeToTyping(chatId, (typingUserId, typing) => {
+      if (typingUserId === user?.id) return;
+      setTyping(chatId, typing);
+    });
+  }, [chatId, setTyping, user?.id]);
 
   const onDraftChange = (text: string) => {
     setDraft(text);
-    sendTyping(chatId, text.length > 0);
+    sendTyping(chatId, text.length > 0, user?.id);
     if (typingTimer.current) clearTimeout(typingTimer.current);
-    typingTimer.current = setTimeout(() => sendTyping(chatId, false), 1500);
+    typingTimer.current = setTimeout(() => sendTyping(chatId, false, user?.id), 1500);
   };
 
   const onSend = async () => {
@@ -200,7 +461,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     if (!text) return;
     haptic('medium');
     setDraft('');
-    sendTyping(chatId, false);
+    sendTyping(chatId, false, user?.id);
 
     const tempId = `temp-${Date.now()}`;
     const optimistic: Message = {
@@ -215,12 +476,13 @@ export default function ChatRoomScreen({ route, navigation }: any) {
       audioPath: null,
       audioDurationMs: null,
       waveform: null,
+      ...NO_MEDIA,
       deletedAt: null,
     };
     addOptimistic(chatId, optimistic);
 
     try {
-      const saved = await sendMessage(chatId, peer.id, text);
+      const saved = await sendMessage(chatId, peer?.id ?? user?.id ?? '', text);
       knownIds.current.add(saved.id);
       replaceOptimistic(chatId, tempId, saved);
       useChatStore.setState(state => ({
@@ -229,7 +491,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
             ? {
                 ...c,
                 lastMessage: { id: saved.id, text: saved.text, senderId: saved.senderId, createdAt: saved.createdAt },
-                user: { ...c.user, ...peer },
+                user: { ...c.user, ...(peer ?? {}) },
               }
             : c
         ),
@@ -239,8 +501,6 @@ export default function ChatRoomScreen({ route, navigation }: any) {
       addOptimistic(chatId, { ...optimistic, id: `failed-${tempId}`, text: `${text}  ⚠️ not sent` });
     }
   };
-
-  const isTyping = useChatStore.getState().typing[chatId];
 
   // ---------------------------------------------------------------- voice notes
 
@@ -293,6 +553,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
         audioPath: null,
         audioDurationMs: take.durationMs,
         waveform: take.waveform ?? null,
+        ...NO_MEDIA,
         localUri: take.path,
         pending: true,
         deletedAt: null,
@@ -308,7 +569,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
             c.id === chatId
               ? {
                   ...c,
-                  user: { ...c.user, ...peer },
+                  user: { ...c.user, ...(peer ?? {}) },
                   lastMessage: {
                     id: saved.id,
                     text: saved.text,
@@ -509,81 +770,272 @@ export default function ChatRoomScreen({ route, navigation }: any) {
   );
 
 
-  const renderMessage = ({ item, index }: { item: Message; index: number }) => {
-    const mine = item.senderId === user?.id;
-    const prev = list[index - 1];
-    const showDivider =
-      !prev || new Date(prev.createdAt).toDateString() !== new Date(item.createdAt).toDateString();
-    const animate = !mine && typingIds.has(item.id);
-    const deleted = !!item.deletedAt;
+  // ------------------------------------------------------------- photos & video
 
-    return (
-      <>
-        {showDivider ? (
-          <View style={styles.dividerWrap}>
-            <View style={styles.divider}>
-              <Text style={styles.dividerText}>{formatDayDivider(item.createdAt)}</Text>
-            </View>
-          </View>
-        ) : null}
-        <View style={[styles.bubbleRow, mine ? styles.rowRight : styles.rowLeft]}>
-          <Pressable
-            onLongPress={() => {
-              haptic('medium');
-              setActionTarget(item);
-            }}
-            delayLongPress={320}
-            style={({ pressed }) => [styles.bubblePress, pressed && styles.bubblePressed]}>
-            <LinearGradient
-              colors={
-                deleted
-                  ? gradients.bubbleDeleted
-                  : item.kind === 'voice'
-                  ? gradients.voiceGlass
-                  : mine
-                  ? gradients.bubbleMine
-                  : gradients.bubbleTheirs
-              }
-              start={{ x: 0, y: 0 }}
-              end={{ x: 0, y: 1 }}
-              style={[
-                styles.bubble,
-                mine ? styles.bubbleMine : styles.bubbleTheirs,
-                item.kind === 'voice' && !deleted && styles.bubbleVoice,
-                deleted && styles.bubbleTombstone,
-              ]}>
-              {deleted ? (
-                <View style={styles.tombstone}>
-                  <Text style={styles.tombstoneGlyph}>{item.kind === 'voice' ? '🧠' : '⌫'}</Text>
-                  <Text style={styles.tombstoneText}>
-                    {item.kind === 'voice' ? 'Neural Drop deleted' : 'This message was deleted'}
-                  </Text>
-                </View>
-              ) : item.kind === 'voice' ? (
-                <VoiceBubble message={item} mine={mine} onRetry={retryVoice} />
-              ) : animate ? (
-                <TypewriterText
-                  text={item.text}
-                  animate
-                  style={styles.bubbleText}
-                  onDone={() => markAnimated(item.id)}
-                />
-              ) : (
-                <Text style={styles.bubbleText}>{item.text}</Text>
-              )}
-              <View style={styles.meta}>
-                <Text style={styles.metaTime}>{formatTime(item.createdAt)}</Text>
-                {mine && !deleted ? <Ticks msg={item} /> : null}
-                {mine && deleted ? <Text style={[styles.tick, styles.tickDeleted]}>✓</Text> : null}
-              </View>
-            </LinearGradient>
-          </Pressable>
-        </View>
-      </>
-    );
+  const startMediaPick = async (
+    kind: MediaKind,
+    viewLimit: number,
+    source: MediaSource = 'library'
+  ) => {
+    setMediaSheet(false);
+    try {
+      const picked = await pickMedia(kind, source);
+      if (!picked) return;
+      if (picked.sizeBytes > 100 * 1024 * 1024) {
+        Alert.alert('Too large', 'Photos and videos have to be under 100 MB.');
+        return;
+      }
+      setMediaProgress(0);
+      setMediaDraft({ media: picked, viewLimit });
+    } catch (e: any) {
+      Alert.alert('Could not pick media', e?.message ?? 'Try again.');
+    }
   };
 
-  const title = peer.name?.trim() || peer.email || peer.phone;
+  const patchOptimisticProgress = (tempId: string, fraction: number) => {
+    useChatStore.setState(state => ({
+      messages: {
+        ...state.messages,
+        [chatId]: (state.messages[chatId] ?? []).map(m =>
+          m.id === tempId ? { ...m, progress: fraction } : m
+        ),
+      },
+    }));
+  };
+
+  const sendMediaDraft = async (payload: {
+    backdrop: string;
+    music: MediaMusic | null;
+    viewLimit: number;
+    caption: string;
+  }) => {
+    const picked = mediaDraft?.media;
+    if (!picked || !user) return;
+    const tempId = `temp-media-${Date.now()}`;
+    const optimistic: Message = {
+      id: tempId,
+      chatId,
+      senderId: user.id,
+      text: payload.caption.trim(),
+      createdAt: Date.now(),
+      deliveredAt: null,
+      readAt: null,
+      kind: picked.kind,
+      audioPath: null,
+      audioDurationMs: null,
+      waveform: null,
+      mediaPath: null,
+      mediaKind: picked.kind,
+      mediaThumbPath: null,
+      mediaWidth: picked.width || null,
+      mediaHeight: picked.height || null,
+      mediaDurationMs: picked.durationMs || null,
+      backdrop: payload.backdrop,
+      musicPath: payload.music?.source === 'file' ? payload.music.path : null,
+      musicUrl: payload.music?.source === 'catalog' ? payload.music.url : null,
+      musicTitle: payload.music?.title ?? null,
+      musicArtist: payload.music?.source === 'catalog' ? payload.music.artist : null,
+      musicArt: payload.music?.source === 'catalog' ? payload.music.artUrl : null,
+      viewLimit: payload.viewLimit,
+      viewCount: 0,
+      consumedAt: null,
+      localUri: picked.uri,
+      localThumbUri: picked.thumbUri,
+      pending: true,
+      progress: 0,
+      deletedAt: null,
+    };
+
+    addOptimistic(chatId, optimistic);
+    setMediaSending(true);
+    setMediaProgress(0);
+
+    let bubbleId = tempId;
+    let previewClosed = false;
+    let tick = { pct: -1, at: 0 };
+
+    const report = (fraction: number) => {
+      const pct = Math.max(0, Math.min(100, Math.round(fraction * 100)));
+      const now = Date.now();
+      if (pct === tick.pct && now - tick.at < 160) return;
+      tick = { pct, at: now };
+      patchOptimisticProgress(bubbleId, fraction);
+      // Once the preview is live, the bubble owns the bar. Don't touch the
+      // composer, so a second drop can't inherit this upload's progress.
+      if (!previewClosed) setMediaProgress(fraction);
+    };
+
+    const patchMessage = (id: string, patch: Partial<Message>) => {
+      useChatStore.setState(state => ({
+        messages: {
+          ...state.messages,
+          [chatId]: (state.messages[chatId] ?? []).map(m =>
+            m.id === id ? { ...m, ...patch } : m
+          ),
+        },
+      }));
+    };
+
+    try {
+      const saved = await api.sendMedia(
+        chatId,
+        {
+          media: picked,
+          backdrop: payload.backdrop,
+          music: payload.music,
+          viewLimit: payload.viewLimit,
+          caption: payload.caption,
+        },
+        report,
+        early => {
+          // The poster (or photo) is already in Storage. Swap the local bubble
+          // for the real row now and let the big file finish behind it.
+          previewClosed = true;
+          bubbleId = early.id;
+          replaceOptimistic(chatId, tempId, {
+            ...early,
+            localUri: picked.uri,
+            localThumbUri: picked.thumbUri,
+            pending: false,
+            uploading: true,
+            progress: 0,
+          });
+          mediaJustSent.current = Date.now();
+          setMediaDraft(null);
+          setMediaSending(false);
+        }
+      );
+
+      const withLocal = {
+        ...saved,
+        localUri: picked.uri,
+        localThumbUri: picked.thumbUri,
+        pending: false,
+        uploading: false,
+        failed: false,
+      };
+      if (previewClosed) applyUpdate(chatId, withLocal);
+      else replaceOptimistic(chatId, tempId, withLocal);
+      mediaJustSent.current = Date.now();
+      setMediaDraft(null);
+    } catch (e: any) {
+      if (previewClosed) {
+        patchMessage(bubbleId, { uploading: false, pending: false, failed: true });
+        Alert.alert(
+          'Preview sent',
+          'The full-quality file could not finish uploading. The preview is still in the chat — try sending it again if you need the full version.'
+        );
+      } else {
+        // Leave the composer open so Send can simply be pressed again.
+        removeOptimistic(chatId, tempId);
+        Alert.alert('Could not send', e?.message ?? 'Check your connection and try again.');
+      }
+    } finally {
+      // Once the preview row exists the composer is already closed; leave its
+      // state alone so a second drop can't have its send button disabled.
+      if (!previewClosed) {
+        setMediaSending(false);
+        setMediaProgress(0);
+      }
+    }
+  };
+
+  const openMessageMedia = useCallback(
+    async (item: Message) => {
+      if (Date.now() - mediaJustSent.current < 900) return;
+      if (!supportsMedia) {
+        Alert.alert('Not available', 'Photo and video messages need the Android app.');
+        return;
+      }
+      if (item.consumedAt) return;
+      if (!item.mediaPath) {
+        Alert.alert(
+          'Still uploading',
+          'The preview is ready, but the full-quality file is still on its way. Try opening it again in a moment.'
+        );
+        return;
+      }
+      const limited = item.viewLimit > 0;
+      const isMine = item.senderId === user?.id;
+
+      try {
+        const mediaUrl = await signedMediaUrl(item.mediaPath);
+        if (!mediaUrl) throw new Error('This media is no longer available.');
+        const thumbUrl = await signedMediaUrl(item.mediaThumbPath);
+        const musicUrl = item.musicUrl ?? (await signedMediaUrl(item.musicPath));
+        await openViewer({
+          mediaUrl,
+          thumbUrl,
+          isVideo: item.kind === 'video',
+          backdrop: item.backdrop,
+          musicUrl,
+          musicTitle: item.musicTitle,
+          caption: item.text,
+        });
+        if (limited && !isMine) {
+          const updated = await api.consumeMediaView(item);
+          if (updated) applyUpdate(chatId, updated);
+        }
+      } catch (e: any) {
+        Alert.alert('Could not open', e?.message ?? 'Try again.');
+      }
+    },
+    [applyUpdate, chatId, user?.id]
+  );
+
+  const openActions = useCallback((item: Message) => {
+    haptic('medium');
+    setActionTarget(item);
+  }, []);
+
+  const memberNames = useMemo(
+    () =>
+      new Map(
+        members.map(m => [
+          m.id,
+          m.name?.trim() || m.phone || m.email || 'Member',
+        ])
+      ),
+    [members]
+  );
+
+  const renderMessage = useCallback(
+    ({ item, index }: { item: Message; index: number }) => {
+      const mine = item.senderId === user?.id;
+      return (
+        <MessageRow
+          item={item}
+          // Data is newest-first, so the visually older row is at index + 1.
+          previous={displayMessages[index + 1]}
+          mine={mine}
+          animate={!mine && typingIds.has(item.id)}
+          senderName={
+            isCorom && !mine ? memberNames.get(item.senderId) || 'Member' : null
+          }
+          onMediaPress={openMessageMedia}
+          onLongPress={openActions}
+          onAnimated={markAnimated}
+          onRetryVoice={retryVoice}
+        />
+      );
+    },
+    [
+      displayMessages,
+      isCorom,
+      markAnimated,
+      memberNames,
+      openActions,
+      openMessageMedia,
+      retryVoice,
+      typingIds,
+      user?.id,
+    ]
+  );
+
+  const title = isCorom
+    ? chatInfo?.name?.trim() || route.params.coromName || 'Corom'
+    : peer?.name?.trim() || peer?.email || peer?.phone || 'Chat';
+  const memberCount = members.length;
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
@@ -599,9 +1051,17 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           style={styles.headerBody}
           onPress={() => {
             haptic('light');
-            navigation.navigate('ContactProfile', { user: peer });
+            if (isCorom) {
+              navigation.navigate('CoromInvite', {
+                chatId,
+                name: title,
+                isCreator: chatInfo?.createdBy === user?.id,
+              });
+            } else if (peer) {
+              navigation.navigate('ContactProfile', { user: peer });
+            }
           }}>
-          <Avatar user={peer} size={38} />
+          {isCorom ? <CoromAvatar name={title} size={38} /> : <Avatar user={peer} size={38} />}
           <View style={styles.headerText}>
             <Text style={styles.headerTitle} numberOfLines={1}>
               {title}
@@ -610,10 +1070,15 @@ export default function ChatRoomScreen({ route, navigation }: any) {
               <Text style={styles.headerSub}>typing…</Text>
             ) : (
               <Text style={styles.headerSub} numberOfLines={1}>
-                {peer.about}
+                {isCorom
+                  ? memberCount > 0
+                    ? `${memberCount} member${memberCount === 1 ? '' : 's'} · invite only`
+                    : 'private corom · invite only'
+                  : peer?.about}
               </Text>
             )}
           </View>
+          {isCorom ? <Text style={styles.headerQr}>▣</Text> : null}
         </TouchableOpacity>
       </LinearGradient>
 
@@ -624,16 +1089,18 @@ export default function ChatRoomScreen({ route, navigation }: any) {
         <FlatList
           ref={listRef}
           style={styles.flex}
-          data={list}
+          data={displayMessages}
+          inverted
           keyExtractor={m => m.id}
           renderItem={renderMessage}
           contentContainerStyle={styles.listContent}
           keyboardDismissMode="on-drag"
-          ListFooterComponent={<View style={{ height: composerSpace }} />}
-          onContentSizeChange={() => {
-            scrollToLatest();
-            setTimeout(scrollToLatest, 120);
-          }}
+          // In an inverted list the header is the visual bottom, so this is the
+          // spacer above the floating composer.
+          ListHeaderComponent={<View style={{ height: composerSpace }} />}
+          onContentSizeChange={onContentSizeChange}
+          onScroll={onListScroll}
+          scrollEventThrottle={16}
         />
         {/* Floating Voice Recording Orb */}
         {recording && (
@@ -654,11 +1121,26 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           end={{ x: 0, y: 1 }}
           style={[styles.composer, { paddingBottom: 10 + bottomInset }]}
           pointerEvents="box-none">
+          {supportsMedia && !recording && (
+            <TouchableOpacity
+              style={styles.attach}
+              onPress={() => {
+                haptic('light');
+                Keyboard.dismiss();
+                setMediaSheet(true);
+              }}
+              activeOpacity={0.75}>
+              <Text style={styles.attachGlyph}>+</Text>
+            </TouchableOpacity>
+          )}
           <TextInput
             style={styles.input}
             value={draft}
             onChangeText={onDraftChange}
-            onFocus={() => setTimeout(scrollToLatest, 300)}
+            onFocus={() => {
+              stickToBottom.current = true;
+              setTimeout(scrollToLatest, 300);
+            }}
             placeholder={recording ? 'Recording voice note...' : 'Message'}
             placeholderTextColor={colors.subtext}
             editable={!recording}
@@ -723,6 +1205,24 @@ export default function ChatRoomScreen({ route, navigation }: any) {
         </LinearGradient>
       </KeyboardAvoidingView>
 
+      <MediaSheet
+        visible={mediaSheet}
+        onClose={() => setMediaSheet(false)}
+        onPick={startMediaPick}
+      />
+      <MediaComposer
+        visible={!!mediaDraft}
+        media={mediaDraft?.media ?? null}
+        initialViewLimit={mediaDraft?.viewLimit ?? 0}
+        sending={mediaSending}
+        progress={mediaProgress}
+        onCancel={() => {
+          if (mediaSending) return;
+          setMediaDraft(null);
+        }}
+        onSend={sendMediaDraft}
+      />
+
       <MessageActions
         visible={!!actionTarget}
         preview={
@@ -733,6 +1233,8 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                 : 'This message was deleted'
               : actionTarget.kind === 'voice'
               ? `Neural Drop · ${formatDuration(actionTarget.audioDurationMs ?? 0)}`
+              : actionTarget.kind === 'image' || actionTarget.kind === 'video'
+              ? `${mediaLabel(actionTarget)}${actionTarget.musicTitle ? ` · ♪ ${actionTarget.musicTitle}` : ''}`
               : actionTarget.text
             : ''
         }
@@ -765,9 +1267,10 @@ const styles = StyleSheet.create({
   headerText: { marginLeft: 10, flex: 1 },
   headerTitle: { color: colors.text, fontSize: 17, fontWeight: '700', letterSpacing: 0.3 },
   headerSub: { color: colors.accent, fontSize: 12, marginTop: 1, letterSpacing: 0.5 },
+  headerQr: { color: colors.accent, fontSize: 18, marginLeft: 10, opacity: 0.75 },
   listContent: {
     flexGrow: 1,
-    paddingTop: 10,
+    paddingVertical: 10,
     paddingHorizontal: 8,
   },
   bubbleRow: { flexDirection: 'row', marginVertical: 3 },
@@ -793,6 +1296,19 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 3,
   },
   bubbleText: { fontSize: 16, color: colors.text, lineHeight: 22, letterSpacing: 0.2 },
+  senderName: {
+    color: colors.accent,
+    fontSize: 11.5,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+    marginBottom: 4,
+    opacity: 0.9,
+  },
+  bubbleMedia: {
+    paddingHorizontal: 6,
+    paddingTop: 6,
+    paddingBottom: 4,
+  },
   bubbleVoice: {
     paddingHorizontal: 8,
     paddingTop: 6,
@@ -861,6 +1377,23 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   micRecording: { ...glow(colors.danger, 20, 0.9) },
+  attach: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    marginRight: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(0, 229, 255, 0.34)',
+    backgroundColor: 'rgba(19, 30, 51, 0.72)',
+  },
+  attachGlyph: {
+    color: colors.accent,
+    fontSize: 26,
+    fontWeight: '300',
+    marginTop: -3,
+  },
   sendIdle: { opacity: 0.28, shadowOpacity: 0, elevation: 0 },
   mic: { width: 16, height: 21, alignItems: 'center' },
   micCapsule: { width: 7, height: 11, borderRadius: 4 },
