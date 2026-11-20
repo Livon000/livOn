@@ -20,6 +20,15 @@ export const UPDATER_AVAILABLE = Platform.OS === 'android' && !!Native;
 export const UPDATE_BUCKET = 'app-updates';
 export const UPDATE_MANIFEST_URL = `${SUPABASE_URL}/storage/v1/object/public/${UPDATE_BUCKET}/latest.json`;
 
+/** Deep link used by update-announcement notifications. */
+export const UPDATE_LINK = 'livon://update';
+
+/** True for `livon://update` (the announcement notification's tap target). */
+export function isUpdateLink(url: string | null | undefined): boolean {
+  if (!url) return false;
+  return url === UPDATE_LINK || url.startsWith(`${UPDATE_LINK}?`);
+}
+
 export type UpdateManifest = {
   versionCode: number;
   versionName: string;

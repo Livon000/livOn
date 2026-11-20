@@ -18,6 +18,8 @@
  */
 import { NativeModules, PermissionsAndroid, Platform } from 'react-native';
 import { supabase } from './supabase';
+import { buildDeclineCallLink, buildIncomingCallLink } from './call/callLinks';
+import type { IncomingCallPush } from './call/callSignaling';
 
 type MessagingInstance = any;
 
@@ -46,10 +48,21 @@ try {
 }
 
 /**
+ * iOS push needs a `GoogleService-Info.plist` (a native file) plus APNs
+ * entitlements, so it can only ship inside a new iOS build. Until that build
+ * exists, never construct a messaging instance on iOS: touching Firebase
+ * without a configured default app raises a native exception that a JS
+ * `try/catch` cannot intercept. Flip this once the plist is in the target and
+ * `AppDelegate` calls `FirebaseApp.configure()`.
+ */
+const PUSH_PLATFORM_READY = Platform.OS === 'android';
+
+/**
  * Returns a live messaging instance, or `null` if Firebase is unavailable or
  * misconfigured. Never throws — a broken push setup must not break the app.
  */
 function instance(): MessagingInstance | null {
+  if (!PUSH_PLATFORM_READY) return null;
   if (!factory) return null;
   try {
     return factory() ?? null;
@@ -107,6 +120,88 @@ export function showLocalNotification(
   if (!native?.showNotification) return;
   try {
     native.showNotification(id, title, body, deepLink);
+  } catch {
+    // best effort
+  }
+}
+
+/**
+ * Posts a high-priority incoming-call notification (full-screen intent where
+ * the OS allows it, plus Answer/Decline actions). Used by the FCM background
+ * handler, so it must never depend on React state.
+ */
+export function showCallNotification(payload: IncomingCallPush): void {
+  if (!native?.showCallNotification) {
+    // Older native builds fall back to a normal chat notification.
+    showLocalNotification(
+      `call-${payload.sessionId}`,
+      payload.name || 'livOn',
+      payload.kind === 'corom' ? 'started a Corom call' : 'is calling you',
+      'livon://open-chat'
+    );
+    return;
+  }
+  try {
+    const name = payload.name || 'livOn';
+    const body =
+      payload.kind === 'corom'
+        ? `${name} started a Corom call${payload.coromName ? ` · ${payload.coromName}` : ''}`
+        : `${name} is calling you`;
+
+    native.showCallNotification(
+      String(payload.sessionId),
+      name,
+      body,
+      buildIncomingCallLink(payload, false),
+      buildIncomingCallLink(payload, true),
+      buildDeclineCallLink(String(payload.sessionId))
+    );
+  } catch {
+    // best effort
+  }
+}
+
+/**
+ * Tells the user a call rang out without being answered.
+ *
+ * Tapping it opens the chat, so a missed call is one tap from being returned
+ * rather than a silent disappearance.
+ */
+export function showMissedCallNotification(name: string, chatId: string, peerId: string): void {
+  const link = chatId
+    ? `livon://open-chat?chatId=${encodeURIComponent(chatId)}&peerId=${encodeURIComponent(
+        peerId
+      )}`
+    : 'livon://open-chat';
+  showLocalNotification(
+    `missed-${chatId || 'call'}-${Date.now()}`,
+    name || 'livOn',
+    'Missed call',
+    link
+  );
+}
+
+/**
+ * The device's current ringer mode: `silent`, `vibrate` or `normal`.
+ *
+ * Used by the in-app ringer so a phone on silent does not buzz, and so the
+ * caller-side tone can stay quiet the way a normal dialer would.
+ */
+export async function getRingerMode(): Promise<'silent' | 'vibrate' | 'normal'> {
+  if (!native?.getRingerMode) return 'normal';
+  try {
+    const mode = await native.getRingerMode();
+    return mode === 'silent' || mode === 'vibrate' ? mode : 'normal';
+  } catch {
+    return 'normal';
+  }
+}
+
+/** Remove the incoming-call notification once answered / declined / ended. */
+export function cancelCallNotification(): void {
+  if (!native?.cancelCallNotification) return;
+  try {
+    native.cancelCallNotification();
   } catch {
     // best effort
   }
@@ -250,7 +345,9 @@ export function listenForeground(
  *   - app was backgrounded then tapped      -> onNotificationOpenedApp
  *   - app is foregrounded                   -> handled by listenForeground
  */
-export function listenNotificationOpens(navigate: (chatId: string, peerId: string) => void) {
+export function listenNotificationOpens(
+  navigate: (chatId: string, peerId: string, data: Record<string, any>) => void
+) {
   const messaging = instance();
   if (!messaging) return () => {};
 
@@ -259,7 +356,12 @@ export function listenNotificationOpens(navigate: (chatId: string, peerId: strin
   const handle = (remoteMessage: any) => {
     try {
       const data = remoteMessage?.data;
-      if (data?.chatId) navigate(String(data.chatId), String(data.peerId ?? ''));
+      if (!data) return;
+      // Update announcements carry no chat id, but the app root still needs
+      // them so it can force an update check instead of silently opening.
+      if (data.type === 'update' || data.chatId) {
+        navigate(String(data.chatId ?? ''), String(data.peerId ?? ''), data);
+      }
     } catch {
       // Never let a malformed payload crash the app.
     }
@@ -291,4 +393,4 @@ export function listenNotificationOpens(navigate: (chatId: string, peerId: strin
     });
 }
 
-export const pushAvailable = factory !== null;
+export const pushAvailable = factory !== null && PUSH_PLATFORM_READY;

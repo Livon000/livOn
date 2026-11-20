@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors, glow, gradients } from '../theme';
+import { glow, useThemeColors, useThemedStyles, type ResolvedTheme, useTheme } from '../theme';
 import { pickAudio, previewAudioUrl, stopPreview, supportsMedia } from '../media';
 import {
   MUSIC_GENRE_CHIPS,
@@ -29,6 +29,13 @@ type Props = {
   visible: boolean;
   onClose: () => void;
   onSelect: (music: MediaMusic | null) => void;
+  /**
+   * Render as an overlay inside the current screen instead of a second
+   * `Modal`. Android drops touch handling in a Modal once a nested dialog
+   * (another Modal, or an Alert) above it closes, so a picker hosted by the
+   * karaoke sheet must stay in the same window.
+   */
+  inline?: boolean;
 };
 
 const clock = (ms: number) => {
@@ -47,7 +54,10 @@ const SOURCES: { label: string; value: MusicSource }[] = [
   { label: 'ARCHIVE', value: 'archive' },
 ];
 
-export default function MusicPicker({ visible, onClose, onSelect }: Props) {
+export default function MusicPicker({ visible, onClose, onSelect, inline }: Props) {
+  const colors = useThemeColors();
+  const gradients = useTheme().gradients;
+  const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const [source, setSource] = useState<MusicSource>('audius');
   const [query, setQuery] = useState('');
@@ -203,14 +213,8 @@ export default function MusicPicker({ visible, onClose, onSelect }: Props) {
     onClose();
   };
 
-  return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="slide"
-      statusBarTranslucent
-      onRequestClose={close}>
-      <View style={styles.backdrop}>
+  const body = (
+      <View style={[styles.backdrop, inline && styles.inlineBackdrop]}>
         <LinearGradient
           colors={gradients.voiceGlass}
           locations={[0, 0.5, 1]}
@@ -380,177 +384,202 @@ export default function MusicPicker({ visible, onClose, onSelect }: Props) {
           </Text>
         </LinearGradient>
       </View>
+  );
+
+  if (inline) {
+    if (!visible) return null;
+    return body;
+  }
+
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="slide"
+      statusBarTranslucent
+      onRequestClose={close}>
+      {body}
     </Modal>
   );
 }
 
-const styles = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: 'rgba(2, 4, 10, 0.82)', justifyContent: 'flex-end' },
-  sheet: {
-    height: '88%',
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    borderWidth: 1,
-    borderBottomWidth: 0,
-    borderColor: 'rgba(0, 229, 255, 0.22)',
-    paddingHorizontal: 16,
-    paddingTop: 10,
-    ...glow(colors.glow, 26, 0.28),
-  },
-  handle: {
-    alignSelf: 'center',
-    width: 42,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: 'rgba(107, 140, 174, 0.55)',
-    marginBottom: 12,
-  },
-  headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  eyebrow: { color: colors.accentDim, fontSize: 10, letterSpacing: 2.4, fontWeight: '700' },
-  title: { color: colors.text, fontSize: 19, fontWeight: '700', marginTop: 2 },
-  closeBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    borderWidth: 1,
-    borderColor: 'rgba(30, 77, 107, 0.7)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  closeText: { color: colors.subtext, fontSize: 14 },
-  searchWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: 'rgba(0, 229, 255, 0.24)',
-    backgroundColor: 'rgba(7, 12, 22, 0.8)',
-    paddingHorizontal: 12,
-    height: 46,
-  },
-  searchGlyph: { color: colors.accent, fontSize: 18, marginRight: 8 },
-  search: { flex: 1, color: colors.text, fontSize: 14, paddingVertical: 0 },
-  tabsRow: {
-    flexDirection: 'row',
-    alignSelf: 'flex-start',
-    marginTop: 10,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: 'rgba(22, 36, 61, 0.9)',
-    backgroundColor: 'rgba(7, 12, 22, 0.7)',
-    padding: 3,
-  },
-  tab: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 9 },
-  tabPressed: { backgroundColor: 'rgba(0, 229, 255, 0.07)' },
-  tabOn: {
-    backgroundColor: 'rgba(0, 229, 255, 0.15)',
-    borderWidth: 1,
-    borderColor: 'rgba(0, 229, 255, 0.4)',
-  },
-  tabText: { color: colors.subtext, fontSize: 10, fontWeight: '800', letterSpacing: 1.4 },
-  tabTextOn: { color: colors.accent },
-  chipsRow: { marginTop: 10, maxHeight: 40, flexGrow: 0 },
-  chipsContent: { paddingRight: 8, alignItems: 'center' },
-  chip: {
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: 'rgba(0, 229, 255, 0.24)',
-    backgroundColor: 'rgba(7, 12, 22, 0.7)',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    marginRight: 8,
-  },
-  chipPressed: { backgroundColor: 'rgba(0, 229, 255, 0.07)' },
-  chipOn: {
-    borderColor: colors.accent,
-    backgroundColor: 'rgba(0, 229, 255, 0.15)',
-    ...glow(colors.accent, 8, 0.35),
-  },
-  chipText: { color: colors.subtext, fontSize: 10, fontWeight: '800', letterSpacing: 1.2 },
-  chipTextOn: { color: colors.accent },
-  footer: { marginVertical: 14 },
-  phoneRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginTop: 12,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: 'rgba(22, 36, 61, 0.9)',
-    backgroundColor: 'rgba(9, 15, 27, 0.66)',
-    padding: 10,
-  },
-  phoneIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(124, 92, 255, 0.14)',
-    borderWidth: 1,
-    borderColor: 'rgba(124, 92, 255, 0.4)',
-    marginRight: 11,
-  },
-  phoneGlyph: { color: '#B9A8FF', fontSize: 18 },
-  section: {
-    color: colors.accentDim,
-    fontSize: 10,
-    letterSpacing: 2.2,
-    fontWeight: '800',
-    marginTop: 16,
-    marginBottom: 8,
-    paddingLeft: 2,
-  },
-  list: { flex: 1 },
-  listContent: { paddingBottom: 20 },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 8,
-    borderRadius: 14,
-    marginBottom: 6,
-    borderWidth: 1,
-    borderColor: 'rgba(22, 36, 61, 0.7)',
-    backgroundColor: 'rgba(9, 15, 27, 0.5)',
-  },
-  rowPressed: { backgroundColor: 'rgba(0, 229, 255, 0.07)' },
-  art: { width: 46, height: 46, borderRadius: 10, backgroundColor: '#0B1220' },
-  artFallback: { alignItems: 'center', justifyContent: 'center' },
-  artGlyph: { color: colors.accent, fontSize: 18 },
-  rowBody: { flex: 1, marginLeft: 11, marginRight: 8 },
-  rowTitle: { color: colors.text, fontSize: 14, fontWeight: '600' },
-  rowSub: { color: colors.subtext, fontSize: 11.5, marginTop: 2 },
-  audition: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: 'rgba(0, 229, 255, 0.35)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  auditionOn: { backgroundColor: 'rgba(0, 229, 255, 0.16)' },
-  auditionGlyph: { color: colors.accent, fontSize: 12, marginLeft: 2 },
-  auditionGlyphOn: { marginLeft: 0, fontSize: 11 },
-  chevron: { color: colors.subtext, fontSize: 22 },
-  empty: { color: colors.subtext, fontSize: 13, textAlign: 'center', marginTop: 24 },
-  errorBox: {
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 77, 109, 0.35)',
-    backgroundColor: 'rgba(255, 77, 109, 0.07)',
-    padding: 12,
-    marginBottom: 8,
-  },
-  errorText: { color: colors.danger, fontSize: 12 },
-  retryBtn: { marginTop: 8, alignSelf: 'flex-start' },
-  retryText: { color: colors.accent, fontSize: 11, fontWeight: '800', letterSpacing: 1.6 },
-  credit: {
-    color: 'rgba(107, 140, 174, 0.7)',
-    fontSize: 10,
-    lineHeight: 15,
-    textAlign: 'center',
-    marginTop: 14,
-    paddingHorizontal: 10,
-  },
-});
+const makeStyles = ({ colors }: ResolvedTheme) =>
+  StyleSheet.create({
+    backdrop: { flex: 1, backgroundColor: 'rgba(2, 4, 10, 0.82)', justifyContent: 'flex-end' },
+    inlineBackdrop: {
+      position: 'absolute',
+      top: 0,
+      right: 0,
+      bottom: 0,
+      left: 0,
+      zIndex: 20,
+      elevation: 20,
+    },
+    sheet: {
+      height: '88%',
+      borderTopLeftRadius: 28,
+      borderTopRightRadius: 28,
+      borderWidth: 1,
+      borderBottomWidth: 0,
+      borderColor: 'rgba(0, 229, 255, 0.22)',
+      paddingHorizontal: 16,
+      paddingTop: 10,
+      ...glow(colors.glow, 26, 0.28),
+    },
+    handle: {
+      alignSelf: 'center',
+      width: 42,
+      height: 4,
+      borderRadius: 2,
+      backgroundColor: 'rgba(107, 140, 174, 0.55)',
+      marginBottom: 12,
+    },
+    headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+    eyebrow: { color: colors.accentDim, fontSize: 10, letterSpacing: 2.4, fontWeight: '700' },
+    title: { color: colors.text, fontSize: 19, fontWeight: '700', marginTop: 2 },
+    closeBtn: {
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      borderWidth: 1,
+      borderColor: 'rgba(30, 77, 107, 0.7)',
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    closeText: { color: colors.subtext, fontSize: 14 },
+    searchWrap: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      marginTop: 14,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: 'rgba(0, 229, 255, 0.24)',
+      backgroundColor: 'rgba(7, 12, 22, 0.8)',
+      paddingHorizontal: 12,
+      height: 46,
+    },
+    searchGlyph: { color: colors.accent, fontSize: 18, marginRight: 8 },
+    search: { flex: 1, color: colors.text, fontSize: 14, paddingVertical: 0 },
+    tabsRow: {
+      flexDirection: 'row',
+      alignSelf: 'flex-start',
+      marginTop: 10,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: 'rgba(22, 36, 61, 0.9)',
+      backgroundColor: 'rgba(7, 12, 22, 0.7)',
+      padding: 3,
+    },
+    tab: { paddingHorizontal: 14, paddingVertical: 6, borderRadius: 9 },
+    tabPressed: { backgroundColor: 'rgba(0, 229, 255, 0.07)' },
+    tabOn: {
+      backgroundColor: 'rgba(0, 229, 255, 0.15)',
+      borderWidth: 1,
+      borderColor: 'rgba(0, 229, 255, 0.4)',
+    },
+    tabText: { color: colors.subtext, fontSize: 10, fontWeight: '800', letterSpacing: 1.4 },
+    tabTextOn: { color: colors.accent },
+    chipsRow: { marginTop: 10, maxHeight: 40, flexGrow: 0 },
+    chipsContent: { paddingRight: 8, alignItems: 'center' },
+    chip: {
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: 'rgba(0, 229, 255, 0.24)',
+      backgroundColor: 'rgba(7, 12, 22, 0.7)',
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      marginRight: 8,
+    },
+    chipPressed: { backgroundColor: 'rgba(0, 229, 255, 0.07)' },
+    chipOn: {
+      borderColor: colors.accent,
+      backgroundColor: 'rgba(0, 229, 255, 0.15)',
+      ...glow(colors.accent, 8, 0.35),
+    },
+    chipText: { color: colors.subtext, fontSize: 10, fontWeight: '800', letterSpacing: 1.2 },
+    chipTextOn: { color: colors.accent },
+    footer: { marginVertical: 14 },
+    phoneRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      marginTop: 12,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: 'rgba(22, 36, 61, 0.9)',
+      backgroundColor: 'rgba(9, 15, 27, 0.66)',
+      padding: 10,
+    },
+    phoneIcon: {
+      width: 40,
+      height: 40,
+      borderRadius: 11,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: 'rgba(124, 92, 255, 0.14)',
+      borderWidth: 1,
+      borderColor: 'rgba(124, 92, 255, 0.4)',
+      marginRight: 11,
+    },
+    phoneGlyph: { color: '#B9A8FF', fontSize: 18 },
+    section: {
+      color: colors.accentDim,
+      fontSize: 10,
+      letterSpacing: 2.2,
+      fontWeight: '800',
+      marginTop: 16,
+      marginBottom: 8,
+      paddingLeft: 2,
+    },
+    list: { flex: 1 },
+    listContent: { paddingBottom: 20 },
+    row: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      padding: 8,
+      borderRadius: 14,
+      marginBottom: 6,
+      borderWidth: 1,
+      borderColor: 'rgba(22, 36, 61, 0.7)',
+      backgroundColor: 'rgba(9, 15, 27, 0.5)',
+    },
+    rowPressed: { backgroundColor: 'rgba(0, 229, 255, 0.07)' },
+    art: { width: 46, height: 46, borderRadius: 10, backgroundColor: '#0B1220' },
+    artFallback: { alignItems: 'center', justifyContent: 'center' },
+    artGlyph: { color: colors.accent, fontSize: 18 },
+    rowBody: { flex: 1, marginLeft: 11, marginRight: 8 },
+    rowTitle: { color: colors.text, fontSize: 14, fontWeight: '600' },
+    rowSub: { color: colors.subtext, fontSize: 11.5, marginTop: 2 },
+    audition: {
+      width: 36,
+      height: 36,
+      borderRadius: 18,
+      borderWidth: 1,
+      borderColor: 'rgba(0, 229, 255, 0.35)',
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    auditionOn: { backgroundColor: 'rgba(0, 229, 255, 0.16)' },
+    auditionGlyph: { color: colors.accent, fontSize: 12, marginLeft: 2 },
+    auditionGlyphOn: { marginLeft: 0, fontSize: 11 },
+    chevron: { color: colors.subtext, fontSize: 22 },
+    empty: { color: colors.subtext, fontSize: 13, textAlign: 'center', marginTop: 24 },
+    errorBox: {
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: 'rgba(255, 77, 109, 0.35)',
+      backgroundColor: 'rgba(255, 77, 109, 0.07)',
+      padding: 12,
+      marginBottom: 8,
+    },
+    errorText: { color: colors.danger, fontSize: 12 },
+    retryBtn: { marginTop: 8, alignSelf: 'flex-start' },
+    retryText: { color: colors.accent, fontSize: 11, fontWeight: '800', letterSpacing: 1.6 },
+    credit: {
+      color: 'rgba(107, 140, 174, 0.7)',
+      fontSize: 10,
+      lineHeight: 15,
+      textAlign: 'center',
+      marginTop: 14,
+      paddingHorizontal: 10,
+    },
+  });

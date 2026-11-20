@@ -1,13 +1,10 @@
 import React from 'react';
 import { Image, Platform, StyleSheet, Text, View } from 'react-native';
-import { avatarColor, initials, colors, glow } from './theme';
+import { avatarColor, initials, colors as defaultColors, glow, useThemeColors } from './theme';
 import type { User } from './api';
 
-export const shadow = glow(colors.glow, 10, 0.35);
-
-export const common = StyleSheet.create({
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.bg },
-});
+/** Legacy default shadow; components use `glow(colors.glow, …)` instead. */
+export const shadow = glow(defaultColors.glow, 10, 0.35);
 
 export function Avatar({
   user,
@@ -65,6 +62,7 @@ export function Avatar({
 
 /** Neon "livOn" mark with glowing border and gradient-ish text. */
 export function Logo({ size = 96 }: { size?: number }) {
+  const colors = useThemeColors();
   return (
     <View
       style={[
@@ -89,6 +87,7 @@ export function Logo({ size = 96 }: { size?: number }) {
 
 /** Small neon status dot (online / connecting). */
 export function StatusDot({ on, size = 8 }: { on: boolean; size?: number }) {
+  const colors = useThemeColors();
   const color = on ? colors.accent : colors.subtext;
   return (
     <View
@@ -107,15 +106,24 @@ export function StatusDot({ on, size = 8 }: { on: boolean; size?: number }) {
 
 /** Section label with a glowing tick, used on auth screens. */
 export function GlowDivider() {
-  return <View style={styles.divider} />;
+  const colors = useThemeColors();
+  return (
+    <View
+      style={{
+        height: 1,
+        backgroundColor: colors.borderGlow,
+        marginVertical: 18,
+        ...(Platform.OS === 'ios' ? glow(colors.glow, 6, 0.5) : {}),
+      }}
+    />
+  );
 }
+
+/** Kept for older call sites; prefer a themed container. */
+export const common = StyleSheet.create({
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: defaultColors.bg },
+});
 
 const styles = StyleSheet.create({
   avatar: { alignItems: 'center', justifyContent: 'center', borderWidth: 1.5 },
-  divider: {
-    height: 1,
-    backgroundColor: colors.borderGlow,
-    marginVertical: 18,
-    ...(Platform.OS === 'ios' ? glow(colors.glow, 6, 0.5) : {}),
-  },
 });

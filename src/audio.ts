@@ -50,6 +50,9 @@ export function onAudioEvent(event: AudioEvent, listener: (payload: any) => void
  * gesture the user just started.
  */
 export async function ensureMicPermission(): Promise<boolean> {
+  // iOS has no PermissionsAndroid: the only grant a call needs is the system
+  // microphone prompt, which WebRTC's getUserMedia raises itself.
+  if (Platform.OS === 'ios') return true;
   if (!supportsVoice) return false;
   const already = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
   if (already) return true;

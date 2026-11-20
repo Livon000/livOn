@@ -1,3 +1,9 @@
 <resources>
     <string name="app_name">livOn</string>
+
+    <!-- CodePush: silent JavaScript/asset updates (no native code changes).
+         The server is a Supabase Edge Function that speaks the standard
+         CodePush update protocol; bundles live in the `codepush` bucket. -->
+    <string moduleConfig="true" name="CodePushDeploymentKey">livon-android-prod</string>
+    <string moduleConfig="true" name="CodePushServerUrl">https://kysruqhxuwybsunpxudr.supabase.co/functions/v1/codepush</string>
 </resources>

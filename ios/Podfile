@@ -5,14 +5,16 @@ require Pod::Executable.execute_command('node', ['-p',
     {paths: [process.argv[1]]},
   )', __dir__]).strip
 
-platform :ios, min_ios_version_supported
+# CodePush requires iOS 15.5; React Native's own floor is 15.1.
+platform :ios, '15.5'
 prepare_react_native_project!
 
-linkage = ENV['USE_FRAMEWORKS']
-if linkage != nil
-  Pod::UI.puts "Configuring Pod with #{linkage}ally linked Frameworks".green
-  use_frameworks! :linkage => linkage.to_sym
-end
+# React Native Firebase 13+ ships Firebase through Swift Package Manager, and
+# SPM library products are linked statically into each pod. Static pod linkage
+# then produces duplicate FirebaseCore symbols, so the app must use dynamic
+# frameworks. Keeping this line in the Podfile makes it durable for every
+# `pod install`, not just the ones run with USE_FRAMEWORKS=dynamic.
+use_frameworks! :linkage => :dynamic
 
 target 'livOn' do
   config = use_native_modules!
@@ -23,6 +25,10 @@ target 'livOn' do
     :app_path => "#{Pod::Config.instance.installation_root}/.."
   )
 
+  # livOn's own iOS bridges. Kept as a local pod so the Xcode project does not
+  # need hand-edited source entries (the project file stays the RN template).
+  pod 'LivonCallAudio', :path => './LivonCallAudio'
+
   post_install do |installer|
     react_native_post_install(
       installer,
@@ -30,5 +36,19 @@ target 'livOn' do
       :mac_catalyst_enabled => false,
       # :ccache_enabled => true
     )
+
+    # react-native-image-picker uses UTType / kUTType* symbols but its podspec
+    # only links Photos, PhotosUI, AVFoundation and CoreMedia. Static pods got
+    # those symbols transitively; dynamic frameworks do not, so link them here.
+    installer.pods_project.targets.each do |target|
+      next unless target.name == 'react-native-image-picker'
+
+      target.build_configurations.each do |build_config|
+        flags = build_config.build_settings['OTHER_LDFLAGS'] || '$(inherited)'
+        flags = [flags] unless flags.is_a?(Array)
+        flags += ['-framework "MobileCoreServices"', '-framework "UniformTypeIdentifiers"']
+        build_config.build_settings['OTHER_LDFLAGS'] = flags.uniq
+      end
+    end
   end
 end

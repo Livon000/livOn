@@ -11,7 +11,7 @@ import {
   View,
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
-import { colors, glow, gradients } from '../theme';
+import { glow, useThemeColors, useThemedStyles, type ResolvedTheme, useTheme } from '../theme';
 import {
   UPDATER_AVAILABLE,
   apkUrlFor,
@@ -26,13 +26,16 @@ import {
 type Phase = 'idle' | 'prompt' | 'downloading' | 'error';
 
 /** How often a foregrounding app re-checks the update server. */
-const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const CHECK_INTERVAL_MS = 10 * 60 * 1000;
 
 /**
  * Checks for a newer APK on launch and when the app returns to the foreground,
  * then owns the download / install UI. Mounted once, above the navigator.
  */
 export default function UpdateGate() {
+  const colors = useThemeColors();
+  const gradients = useTheme().gradients;
+  const styles = useThemedStyles(makeStyles);
   const [manifest, setManifest] = useState<UpdateManifest | null>(null);
   const [phase, setPhase] = useState<Phase>('idle');
   const [progress, setProgress] = useState(0);
@@ -241,87 +244,88 @@ export default function UpdateGate() {
   );
 }
 
-const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(2, 4, 10, 0.82)',
-    justifyContent: 'center',
-    paddingHorizontal: 24,
-  },
-  panel: {
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: 'rgba(0, 229, 255, 0.24)',
-    paddingHorizontal: 20,
-    paddingTop: 12,
-    paddingBottom: 20,
-    ...glow(colors.glow, 28, 0.3),
-  },
-  handle: {
-    alignSelf: 'center',
-    width: 42,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: 'rgba(107, 140, 174, 0.55)',
-    marginBottom: 18,
-  },
-  eyebrow: {
-    color: colors.accentDim,
-    fontSize: 10,
-    letterSpacing: 2.4,
-    fontWeight: '700',
-    marginBottom: 6,
-  },
-  eyebrowError: { color: colors.danger },
-  title: { color: colors.text, fontSize: 22, fontWeight: '800', letterSpacing: 0.4 },
-  current: { color: colors.subtext, fontSize: 12, marginTop: 4 },
-  notes: {
-    color: colors.subtext,
-    fontSize: 14,
-    lineHeight: 21,
-    marginTop: 14,
-    marginBottom: 20,
-  },
-  progressTrack: {
-    height: 8,
-    borderRadius: 4,
-    overflow: 'hidden',
-    backgroundColor: 'rgba(30, 45, 66, 0.9)',
-    justifyContent: 'center',
-  },
-  progressFill: {
-    height: '100%',
-    borderRadius: 4,
-    backgroundColor: colors.accent,
-    ...glow(colors.accent, 10, 0.7),
-  },
-  spinner: { marginVertical: -6 },
-  percent: {
-    color: colors.accent,
-    fontSize: 12,
-    fontWeight: '700',
-    letterSpacing: 1.4,
-    textAlign: 'center',
-    marginTop: 10,
-  },
-  primary: {
-    backgroundColor: colors.accent,
-    borderRadius: 12,
-    paddingVertical: 15,
-    alignItems: 'center',
-    ...glow(colors.accent, 14, 0.7),
-  },
-  primaryText: { color: colors.bg, fontSize: 14, fontWeight: '900', letterSpacing: 2 },
-  secondary: {
-    marginTop: 8,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: 'rgba(30, 77, 107, 0.9)',
-    paddingVertical: 13,
-    alignItems: 'center',
-  },
-  secondaryText: { color: colors.subtext, fontSize: 12, fontWeight: '800', letterSpacing: 2 },
-  close: { marginTop: 12, alignItems: 'center', paddingVertical: 6 },
-  closeText: { color: colors.subtext, fontSize: 11, letterSpacing: 2, fontWeight: '700' },
-  pressed: { opacity: 0.65 },
-});
+const makeStyles = ({ colors }: ResolvedTheme) =>
+  StyleSheet.create({
+    backdrop: {
+      flex: 1,
+      backgroundColor: 'rgba(2, 4, 10, 0.82)',
+      justifyContent: 'center',
+      paddingHorizontal: 24,
+    },
+    panel: {
+      borderRadius: 24,
+      borderWidth: 1,
+      borderColor: 'rgba(0, 229, 255, 0.24)',
+      paddingHorizontal: 20,
+      paddingTop: 12,
+      paddingBottom: 20,
+      ...glow(colors.glow, 28, 0.3),
+    },
+    handle: {
+      alignSelf: 'center',
+      width: 42,
+      height: 4,
+      borderRadius: 2,
+      backgroundColor: 'rgba(107, 140, 174, 0.55)',
+      marginBottom: 18,
+    },
+    eyebrow: {
+      color: colors.accentDim,
+      fontSize: 10,
+      letterSpacing: 2.4,
+      fontWeight: '700',
+      marginBottom: 6,
+    },
+    eyebrowError: { color: colors.danger },
+    title: { color: colors.text, fontSize: 22, fontWeight: '800', letterSpacing: 0.4 },
+    current: { color: colors.subtext, fontSize: 12, marginTop: 4 },
+    notes: {
+      color: colors.subtext,
+      fontSize: 14,
+      lineHeight: 21,
+      marginTop: 14,
+      marginBottom: 20,
+    },
+    progressTrack: {
+      height: 8,
+      borderRadius: 4,
+      overflow: 'hidden',
+      backgroundColor: 'rgba(30, 45, 66, 0.9)',
+      justifyContent: 'center',
+    },
+    progressFill: {
+      height: '100%',
+      borderRadius: 4,
+      backgroundColor: colors.accent,
+      ...glow(colors.accent, 10, 0.7),
+    },
+    spinner: { marginVertical: -6 },
+    percent: {
+      color: colors.accent,
+      fontSize: 12,
+      fontWeight: '700',
+      letterSpacing: 1.4,
+      textAlign: 'center',
+      marginTop: 10,
+    },
+    primary: {
+      backgroundColor: colors.accent,
+      borderRadius: 12,
+      paddingVertical: 15,
+      alignItems: 'center',
+      ...glow(colors.accent, 14, 0.7),
+    },
+    primaryText: { color: colors.bg, fontSize: 14, fontWeight: '900', letterSpacing: 2 },
+    secondary: {
+      marginTop: 8,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: 'rgba(30, 77, 107, 0.9)',
+      paddingVertical: 13,
+      alignItems: 'center',
+    },
+    secondaryText: { color: colors.subtext, fontSize: 12, fontWeight: '800', letterSpacing: 2 },
+    close: { marginTop: 12, alignItems: 'center', paddingVertical: 6 },
+    closeText: { color: colors.subtext, fontSize: 11, letterSpacing: 2, fontWeight: '700' },
+    pressed: { opacity: 0.65 },
+  });

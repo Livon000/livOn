@@ -141,9 +141,14 @@ Deno.serve(async req => {
     // of pushing an empty notification.
     const viewLimit = msg.view_limit ?? 0;
     const caption = (msg.text ?? '').trim();
+    // A karaoke drop is a voice row carrying a `karaoke:v1:` text block; the
+    // recipient is told the media type only, never the song it used.
+    const isKaraoke = (msg.text ?? '').startsWith('karaoke:v1:');
     const body =
       msg.kind === 'voice'
-        ? `🧠 Neural Drop · ${formatDuration(msg.audio_duration_ms ?? 0)}`
+        ? `${isKaraoke ? '🎤 Karaoke' : '🧠 Neural Drop'} · ${formatDuration(
+            msg.audio_duration_ms ?? 0
+          )}`
         : msg.kind === 'image' || msg.kind === 'video'
         ? `${msg.kind === 'image' ? '📷 Photo' : '🎬 Video'}${
             viewLimit === 1 ? ' · view once' : viewLimit === 2 ? ' · view twice' : ''

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { api, type ChatSummary, type Message } from './api';
+import { api, ApiError, type ChatSummary, type Message } from './api';
 import {
   cacheChats,
   cacheMessages,
@@ -7,6 +7,17 @@ import {
   readCachedChats,
   readCachedMessages,
 } from './chatCache';
+import {
+  MAX_ATTEMPTS,
+  allQueued,
+  clearOutbox,
+  dequeueSend,
+  enqueueSend,
+  hydrateOutbox,
+  noteAttempt,
+  queuedFor,
+  queuedToMessage,
+} from './outbox';
 import { mergeMessage, reconcileMessages } from './messageReconcile';
 
 /**
@@ -25,6 +36,31 @@ const queuePersist = (chatId: string): void => {
   }, 800);
 };
 
+/** Only one flush at a time: overlapping runs would send the same row twice. */
+let flushingOutbox = false;
+
+/** Chats already warmed this session, so a focus-driven refresh doesn't refetch. */
+const warmedChats = new Set<string>();
+let warming = false;
+
+/** Replaces a queued row's pending clock with the server copy. */
+const settleQueued = (
+  chatId: string,
+  id: string,
+  patch: Partial<Message>
+): void => {
+  useChatStore.setState(state => {
+    const list = state.messages[chatId];
+    if (!list?.some(message => message.id === id)) return state;
+    return {
+      messages: {
+        ...state.messages,
+        [chatId]: list.map(message => (message.id === id ? { ...message, ...patch } : message)),
+      },
+    };
+  });
+};
+
 
 type ChatState = {
   chats: ChatSummary[];
@@ -35,6 +71,16 @@ type ChatState = {
   loadChats: () => Promise<void>;
   ensureChat: (userId: string) => Promise<ChatSummary>;
   loadMessages: (chatId: string, older?: boolean) => Promise<void>;
+  /** Paints a text bubble immediately and queues it for delivery. */
+  queueSend: (chatId: string, msg: Message) => void;
+  /** Pushes queued sends; safe to call often (no-op when the queue is empty). */
+  flushOutbox: () => Promise<void>;
+  /** Pulls the rows realtime missed while the phone was offline. */
+  catchUp: (chatId: string) => Promise<void>;
+  /** Warms the history cache for the most recent chats. */
+  warmChats: (limit?: number) => Promise<void>;
+  /** Warms any chat by id — corom rooms are not in the 1:1 list. */
+  warmChatIds: (chatIds: string[]) => Promise<void>;
   addOptimistic: (chatId: string, msg: Message) => void;
   replaceOptimistic: (chatId: string, tempId: string, msg: Message) => void;
   removeOptimistic: (chatId: string, tempId: string) => void;
@@ -80,6 +126,35 @@ const upsertChatFromMessage = (
   ];
 };
 
+/**
+ * Fetches the first page of a chat's history into the cache only — never into
+ * the rendered store, so warming a conversation the user has not opened cannot
+ * disturb the one on screen. Shared by the 1:1 list and corom rooms.
+ */
+const warmMessages = async (chatIds: string[]): Promise<void> => {
+  if (warming) return;
+  warming = true;
+  try {
+    for (const chatId of chatIds) {
+      if (warmedChats.has(chatId)) continue;
+      warmedChats.add(chatId);
+      // Already in memory: the cache will be written by the open screen.
+      if ((useChatStore.getState().messages[chatId] ?? []).length > 0) continue;
+      try {
+        const { messages } = await api.messages(chatId);
+        if (messages.length > 0 && (useChatStore.getState().messages[chatId] ?? []).length === 0) {
+          cacheMessages(chatId, messages);
+        }
+      } catch {
+        // Offline or a slow query: the next launch tries again.
+        warmedChats.delete(chatId);
+      }
+    }
+  } finally {
+    warming = false;
+  }
+};
+
 export const useChatStore = create<ChatState>((set, get) => ({
   chats: [],
   messages: {},
@@ -96,6 +171,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const { chats } = await api.chats();
     set({ chats });
     cacheChats(chats);
+    // The list is on screen; quietly warm the conversations below it so the
+    // first tap into any of them is a cache hit instead of a spinner.
+    get()
+      .warmChats()
+      .catch(() => {});
   },
 
   async ensureChat(userId) {
@@ -112,9 +192,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (!older) {
       // Cache-first: show the persisted recent slice while the fresh fetch runs.
       if (current.length === 0) {
+        await hydrateOutbox();
         const cached = await readCachedMessages(chatId);
-        if (cached.length > 0 && (get().messages[chatId] ?? []).length === 0) {
-          set(state => ({ messages: { ...state.messages, [chatId]: cached } }));
+        // Anything that never made it to the server is not in the cache, but it
+        // is in the outbox — put it back on screen with its pending clock.
+        const queued = queuedFor(chatId).map(queuedToMessage);
+        const merged = reconcileMessages(cached, queued, { older: true });
+        if (merged.length > 0 && (get().messages[chatId] ?? []).length === 0) {
+          set(state => ({ messages: { ...state.messages, [chatId]: merged } }));
         }
       }
       const { messages: fresh, hasMore } = await api.messages(chatId);
@@ -149,6 +234,124 @@ export const useChatStore = create<ChatState>((set, get) => ({
       return { messages: { ...state.messages, [chatId]: next } };
     });
     if (changed) queuePersist(chatId);
+  },
+
+  queueSend(chatId, msg) {
+    const outgoing: Message = { ...msg, pending: true, failed: false };
+    enqueueSend({
+      id: msg.id,
+      chatId,
+      senderId: msg.senderId,
+      text: msg.text,
+      createdAt: msg.createdAt,
+    });
+    set(state => {
+      const list = state.messages[chatId] ?? [];
+      if (list.some(message => message.id === msg.id)) {
+        // Re-queued after a failure: put the clock back on the same bubble.
+        return {
+          messages: {
+            ...state.messages,
+            [chatId]: list.map(message => (message.id === msg.id ? outgoing : message)),
+          },
+        };
+      }
+      return { messages: { ...state.messages, [chatId]: [...list, outgoing] } };
+    });
+    // Keep the chat list preview honest while the message is still queued.
+    set(state => ({ chats: upsertChatFromMessage(state.chats, chatId, outgoing) }));
+    cacheChats(get().chats);
+  },
+
+  async flushOutbox() {
+    if (flushingOutbox) return;
+    flushingOutbox = true;
+    try {
+      await hydrateOutbox();
+      // Cheap no-op for the retry timer: nothing queued, no network touched.
+      if (allQueued().length === 0) return;
+      for (const item of allQueued()) {
+        try {
+          const saved = await api.sendMessageWithId(item.chatId, item.text, item.id);
+          dequeueSend(item.id);
+          if (saved) {
+            get().replaceOptimistic(item.chatId, item.id, saved);
+            set(state => ({ chats: upsertChatFromMessage(state.chats, item.chatId, saved) }));
+            cacheChats(get().chats);
+          } else {
+            // An earlier attempt already stored it; just drop the clock.
+            settleQueued(item.chatId, item.id, { pending: false });
+          }
+        } catch (e) {
+          noteAttempt(item.id);
+          const status = e instanceof ApiError ? e.status : 0;
+          /**
+           * Only a verdict about the row itself is permanent. 401 is not: the
+           * auth check needs the network, so offline looks exactly like a bad
+           * token — retrying is what turns the tunnel back into a delivered
+           * message instead of a "not sent" tombstone.
+           */
+          const permanent = status === 400 || status === 403 || status === 404 || status === 422;
+          const attempts = allQueued().find(entry => entry.id === item.id)?.attempts ?? 0;
+          if (permanent || attempts >= MAX_ATTEMPTS) {
+            settleQueued(item.chatId, item.id, { pending: false, failed: true });
+            dequeueSend(item.id);
+            continue;
+          }
+          // Offline or the server is having a moment: leave the rest queued.
+          break;
+        }
+      }
+    } finally {
+      flushingOutbox = false;
+    }
+  },
+
+  async catchUp(chatId) {
+    const list = get().messages[chatId] ?? [];
+    const loaded = list.filter(message => !message.pending && !message.failed);
+    if (loaded.length === 0) {
+      await get().loadMessages(chatId);
+      return;
+    }
+
+    let cursor = loaded.reduce((newest, message) => Math.max(newest, message.createdAt), 0);
+    let added = 0;
+    for (let page = 0; page < 10; page += 1) {
+      const { messages: fresh, hasMore } = await api.messagesSince(chatId, cursor);
+      if (fresh.length === 0) break;
+      const newest = fresh[fresh.length - 1].createdAt;
+      if (newest <= cursor) break;
+
+      added += fresh.length;
+      set(state => {
+        const existing = state.messages[chatId] ?? [];
+        const next = reconcileMessages(existing, fresh, { older: true });
+        return next === existing ? state : { messages: { ...state.messages, [chatId]: next } };
+      });
+      queuePersist(chatId);
+      cursor = newest;
+      if (!hasMore) break;
+    }
+
+    // Only touch the list when rows actually landed: a reconnect with nothing
+    // new must not shuffle the order of the chats on screen.
+    if (added === 0) return;
+    const newest = (get().messages[chatId] ?? [])
+      .filter(message => !message.pending && !message.failed)
+      .pop();
+    if (newest) {
+      set(state => ({ chats: upsertChatFromMessage(state.chats, chatId, newest) }));
+      cacheChats(get().chats);
+    }
+  },
+
+  async warmChats(limit = 5) {
+    await warmMessages(get().chats.slice(0, limit).map(chat => chat.id));
+  },
+
+  async warmChatIds(chatIds) {
+    await warmMessages(chatIds);
   },
 
   addOptimistic(chatId, msg) {
@@ -321,6 +524,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set({ chats: [], messages: {}, typing: {}, loadedChats: {} });
     Object.values(persistTimers).forEach(t => t && clearTimeout(t));
     for (const key of Object.keys(persistTimers)) delete persistTimers[key];
+    warmedChats.clear();
+    clearOutbox();
     clearChatCache().catch(() => {});
   },
 }));

@@ -13,7 +13,7 @@ export const supportsQr =
 
 /** Renders `payload` as a PNG and returns a `file://` URI. */
 export async function generateQr(payload: string, size = 620): Promise<string> {
-  if (!supportsQr) throw new Error('QR codes need the livOn Android app');
+  if (!supportsQr) throw new Error('QR codes are not available in this build yet');
   return (await Native.generate(payload, size)) as string;
 }
 
@@ -22,7 +22,7 @@ export async function generateQr(payload: string, size = 620): Promise<string> {
  * when the user backs out (that is not an error worth an alert).
  */
 export async function scanQr(): Promise<string | null> {
-  if (!supportsQr) throw new Error('Scanning needs the livOn Android app');
+  if (!supportsQr) throw new Error('Scanning is not available in this build yet');
   try {
     return (await Native.scan()) as string;
   } catch (e: any) {

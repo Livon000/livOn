@@ -1,6 +1,6 @@
-import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
-import { colors, glow } from '../theme';
+import React, { useEffect, useState } from 'react';
+import { Image, StyleSheet, Text, View } from 'react-native';
+import { glow, useThemeColors, useThemedStyles, type ResolvedTheme } from '../theme';
 
 /** Initials fallback so a corom has a recognisable face without a photo. */
 export function initialsFor(name: string): string {
@@ -15,9 +15,31 @@ export function initialsFor(name: string): string {
 
 /**
  * Circular badge for a group chat. Deliberately distinct from a person's
- * Avatar: a dashed neon ring + initials read as "a place", not a profile.
+ * Avatar: a neon ring reads as "a place", not a profile — and the initials or
+ * the group's own photo sit inside it.
  */
-export function CoromAvatar({ name, size = 48 }: { name: string; size?: number }) {
+export function CoromAvatar({
+  name,
+  size = 48,
+  uri,
+}: {
+  name: string;
+  size?: number;
+  /** The corom's group photo. Falls back to initials when absent or broken. */
+  uri?: string | null;
+}) {
+  const colors = useThemeColors();
+  const styles = useThemedStyles(makeStyles);
+  const [broken, setBroken] = useState(false);
+
+  // A new photo deserves a fresh attempt even if the previous URL failed.
+  useEffect(() => {
+    setBroken(false);
+  }, [uri]);
+
+  const inner = size - 6;
+  const showPhoto = !!uri && !broken;
+
   return (
     <View
       style={[
@@ -33,25 +55,36 @@ export function CoromAvatar({ name, size = 48 }: { name: string; size?: number }
       <View
         style={[
           styles.inner,
-          { width: size - 6, height: size - 6, borderRadius: (size - 6) / 2 },
+          { width: inner, height: inner, borderRadius: inner / 2 },
         ]}>
-        <Text style={[styles.text, { fontSize: size * 0.34 }]}>{initialsFor(name)}</Text>
+        {showPhoto ? (
+          <Image
+            source={{ uri: uri! }}
+            onError={() => setBroken(true)}
+            resizeMode="cover"
+            style={{ width: inner, height: inner, borderRadius: inner / 2 }}
+          />
+        ) : (
+          <Text style={[styles.text, { fontSize: size * 0.34 }]}>{initialsFor(name)}</Text>
+        )}
       </View>
     </View>
   );
 }
 
-const styles = StyleSheet.create({
-  ring: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderColor: 'rgba(0, 229, 255, 0.55)',
-    backgroundColor: 'rgba(0, 229, 255, 0.06)',
-  },
-  inner: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(7, 12, 22, 0.85)',
-  },
-  text: { color: colors.accent, fontWeight: '800', letterSpacing: 1 },
-});
+const makeStyles = ({ colors }: ResolvedTheme) =>
+  StyleSheet.create({
+    ring: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderColor: 'rgba(0, 229, 255, 0.55)',
+      backgroundColor: 'rgba(0, 229, 255, 0.06)',
+    },
+    inner: {
+      alignItems: 'center',
+      justifyContent: 'center',
+      overflow: 'hidden',
+      backgroundColor: 'rgba(7, 12, 22, 0.85)',
+    },
+    text: { color: colors.accent, fontWeight: '800', letterSpacing: 1 },
+  });

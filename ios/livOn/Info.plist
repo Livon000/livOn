@@ -22,13 +22,29 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleSignature</key>
 	<string>????</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.livon</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>livon</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>CodePushDeploymentKey</key>
+	<string>livon-ios-prod</string>
+	<key>CodePushServerURL</key>
+	<string>https://kysruqhxuwybsunpxudr.supabase.co/functions/v1/codepush</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
-	  <!-- Do not change NSAllowsArbitraryLoads to true, or you will risk app rejection! -->
 		<key>NSAllowsArbitraryLoads</key>
 		<false/>
 		<key>NSAllowsLocalNetworking</key>
@@ -36,12 +52,14 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>livOn uses the camera so you can take photos and record videos to send in chats.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>livOn connects calls directly between participants on your local network.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>livOn uses the microphone to record sound for videos you send in chats.</string>
+	<string>livOn uses the microphone for neural calls and for voice notes you record in chats.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>livOn saves photos and videos you choose to keep from chats.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>livOn needs access to your photos so you can send them in chats.</string>
-	<key>NSLocationWhenInUseUsageDescription</key>
-	<string></string>
 	<key>RCTNewArchEnabled</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>
@@ -61,6 +79,11 @@
 			</array>
 		</dict>
 	</dict>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+		<string>remote-notification</string>
+	</array>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIRequiredDeviceCapabilities</key>

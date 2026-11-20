@@ -211,6 +211,8 @@ export type ViewerOptions = {
   musicUrl?: string | null;
   musicTitle?: string | null;
   caption?: string | null;
+  /** Hide the viewer's SAVE button (view-once media must not be kept). */
+  allowSave?: boolean;
 };
 
 /**
@@ -227,6 +229,7 @@ export async function openViewer(options: ViewerOptions): Promise<boolean> {
     musicUrl: options.musicUrl ?? null,
     musicTitle: options.musicTitle ?? null,
     caption: options.caption ?? null,
+    allowSave: options.allowSave !== false,
   });
   return true;
 }

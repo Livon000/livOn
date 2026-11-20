@@ -408,6 +408,9 @@ class LivonMediaModule(private val reactContext: ReactApplicationContext) :
             putExtra("musicUrl", options.getString("musicUrl"))
             putExtra("musicTitle", options.getString("musicTitle"))
             putExtra("caption", options.getString("caption"))
+            putExtra(
+                "allowSave",
+                if (options.hasKey("allowSave")) options.getBoolean("allowSave") else true)
           }
       activity.startActivityForResult(intent, REQUEST_VIEWER)
     } catch (e: Exception) {

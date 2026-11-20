@@ -1,4 +1,5 @@
 import type { Message } from './api';
+import { decodeKaraokeText } from './karaoke';
 
 /** One-line description used by the chat list and the message action sheet. */
 export function messagePreview(m: {
@@ -10,7 +11,12 @@ export function messagePreview(m: {
   if (m.deleted) {
     return m.kind === 'voice' ? '🧠 Neural Drop deleted' : 'This message was deleted';
   }
-  if (m.kind === 'voice') return '🧠 Neural Drop';
+  if (m.kind === 'voice') {
+    const karaoke = decodeKaraokeText(m.text);
+    // Karaoke is described by its type alone — the song name never leaks here.
+    if (karaoke) return '🎤 Karaoke';
+    return '🧠 Neural Drop';
+  }
   if (m.kind === 'image' || m.kind === 'video') {
     const base = m.kind === 'image' ? '📷 Photo' : '🎬 Video';
     if (m.viewLimit === 1) return `${base} · view once`;

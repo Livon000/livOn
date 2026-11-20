@@ -1,6 +1,7 @@
 import { supabase } from './supabase';
 import { readFileBase64 } from './audio';
 import { MESSAGE_PAGE_SIZE } from './chatWindow';
+import { decodeKaraokeText, encodeKaraokeText, type KaraokeBacking, type KaraokeMeta } from './karaoke';
 import {
   onUploadProgress,
   storageObjectUrl,
@@ -50,6 +51,8 @@ export type Message = {
   musicTitle: string | null;
   musicArtist: string | null;
   musicArt: string | null;
+  /** Decoded karaoke block; present only on karaoke drops. */
+  karaoke?: KaraokeMeta | null;
   /** 0 = unlimited, 1 = view once, 2 = view twice. */
   viewLimit: number;
   viewCount: number;
@@ -114,6 +117,8 @@ export type ChatSummary = {
 export type CoromSummary = {
   id: string;
   name: string;
+  /** Public avatar URL inside the `avatars` bucket, if one was set. */
+  avatarUrl: string | null;
   /** True only for the member who created the corom. */
   isCreator: boolean;
   memberCount: number;
@@ -126,6 +131,8 @@ export type ChatInfo = {
   type: 'direct' | 'corom';
   name: string | null;
   createdBy: string | null;
+  /** Corom photo; null for direct chats and coroms without one. */
+  avatarUrl: string | null;
 };
 
 export class ApiError extends Error {
@@ -181,6 +188,7 @@ const mapMessage = (m: any): Message => ({
   musicTitle: m.music_title ?? null,
   musicArtist: m.music_artist ?? null,
   musicArt: m.music_art ?? null,
+  karaoke: decodeKaraokeText(m.text),
   viewLimit: m.view_limit ?? 0,
   viewCount: m.view_count ?? 0,
   consumedAt: m.consumed_at ? new Date(m.consumed_at).getTime() : null,
@@ -411,6 +419,87 @@ export const api = {
     return { user: mapUser(profile) };
   },
 
+  /**
+   * Uploads a Corom photo to the public `avatars` bucket and returns its URL.
+   * The RPC `set_corom_avatar` is what actually points the chat at it, so an
+   * upload alone never changes the corom.
+   */
+  uploadCoromPhoto: async (
+    chatId: string,
+    uri: string,
+    fileName = 'corom.jpg',
+    type = 'image/jpeg'
+  ) => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) throw new ApiError('Not authenticated', 401);
+
+    const fileExt = extensionFor(type, fileName, 'jpg');
+    const filePath = `${user.id}/corom-${chatId}-${Date.now()}.${fileExt}`;
+
+    if (supportsMedia) {
+      // Same native streaming path as profile photos: the JS blob route is not
+      // available on every Hermes build ("undefined is not a function").
+      try {
+        await uploadFile(storageObjectUrl('avatars', filePath), uri, type);
+      } catch (e) {
+        throw new ApiError(e instanceof Error ? e.message : 'Upload failed', 400);
+      }
+    } else {
+      const response = await fetch(uri);
+      const blob = await response.blob();
+      const { error: uploadError } = await supabase.storage
+        .from('avatars')
+        .upload(filePath, blob, { contentType: type, upsert: true });
+      if (uploadError) throw new ApiError(uploadError.message, 400);
+    }
+
+    const {
+      data: { publicUrl },
+    } = supabase.storage.from('avatars').getPublicUrl(filePath);
+    return { url: publicUrl };
+  },
+
+  /**
+   * A chat wallpaper picked in Liv AI. It goes to the public `avatars` bucket
+   * (the same proven path as profile photos) so the URL survives a restart and
+   * `liv-ai-photo` can fetch it to tune the wash.
+   */
+  uploadBackground: async (
+    uri: string,
+    fileName = 'background.jpg',
+    type = 'image/jpeg'
+  ) => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) throw new ApiError('Not authenticated', 401);
+
+    const fileExt = extensionFor(type, fileName, 'jpg');
+    const filePath = `${user.id}/background-${Date.now()}.${fileExt}`;
+
+    if (supportsMedia) {
+      try {
+        await uploadFile(storageObjectUrl('avatars', filePath), uri, type);
+      } catch (e) {
+        throw new ApiError(e instanceof Error ? e.message : 'Upload failed', 400);
+      }
+    } else {
+      const response = await fetch(uri);
+      const blob = await response.blob();
+      const { error: uploadError } = await supabase.storage
+        .from('avatars')
+        .upload(filePath, blob, { contentType: type, upsert: true });
+      if (uploadError) throw new ApiError(uploadError.message, 400);
+    }
+
+    const {
+      data: { publicUrl },
+    } = supabase.storage.from('avatars').getPublicUrl(filePath);
+    return { url: publicUrl };
+  },
+
   users: async (q = '') => {
     const {
       data: { user },
@@ -589,7 +678,7 @@ export const api = {
   chatInfo: async (chatId: string): Promise<ChatInfo | null> => {
     const { data, error } = await supabase
       .from('chats')
-      .select('id, type, name, created_by')
+      .select('id, type, name, created_by, avatar_url')
       .eq('id', chatId)
       .maybeSingle();
     if (error) throw new ApiError(error.message, 400);
@@ -599,6 +688,7 @@ export const api = {
       type: data.type === 'corom' ? 'corom' : 'direct',
       name: (data.name as string | null) ?? null,
       createdBy: (data.created_by as string | null) ?? null,
+      avatarUrl: (data.avatar_url as string | null) ?? null,
     };
   },
 
@@ -672,6 +762,7 @@ export const api = {
       result.push({
         id: chat.id,
         name: (chat.name as string | null)?.trim() || 'Corom',
+        avatarUrl: (chat.avatar_url as string | null) ?? null,
         isCreator: chat.created_by === user.id,
         memberCount: memberCount || 0,
         lastMessage: lastMsg
@@ -712,6 +803,23 @@ export const api = {
     if (error) throw new ApiError(error.message, 400);
     if (!data) throw new ApiError('Could not create an invite', 500);
     return data as string;
+  },
+
+  /**
+   * Creator-only (enforced by the RPC): points the corom at an uploaded photo.
+   * The database rejects any URL outside the `avatars` bucket, so a corom can
+   * never be redirected at a remote image.
+   */
+  setCoromAvatar: async (
+    chatId: string,
+    url: string | null
+  ): Promise<{ avatarUrl: string | null }> => {
+    const { error } = await supabase.rpc('set_corom_avatar', {
+      p_chat_id: chatId,
+      p_url: url,
+    });
+    if (error) throw new ApiError(error.message, 400);
+    return { avatarUrl: url };
   },
 
   /** Redeems a scanned QR token. The token is burned on success. */
@@ -807,10 +915,76 @@ export const api = {
   },
 
   /**
-   * Uploads a recorded note to the private `voice` bucket, then inserts the
-   * message row. The path is `{chatId}/{userId}-{time}.m4a` so the storage
-   * policy can check membership from the first folder.
+   * Sends a row whose id was generated on the device (see `ids.ts`). Retrying
+   * is idempotent: a duplicate primary key means an earlier attempt already
+   * stored the row and only its response was lost, so that is reported as
+   * `null` rather than as a failure.
    */
+  sendMessageWithId: async (
+    chatId: string,
+    text: string,
+    id: string
+  ): Promise<Message | null> => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) throw new ApiError('Not authenticated', 401);
+
+    const { data, error } = await supabase
+      .from('messages')
+      .insert({
+        id,
+        chat_id: chatId,
+        sender_id: user.id,
+        text: text.trim(),
+      })
+      .select()
+      .single();
+
+    if (error) {
+      // 23505 = unique_violation: this exact message is already on the server.
+      if ((error as any).code === '23505') return null;
+      throw new ApiError(error.message, 400);
+    }
+    return mapMessage(data);
+  },
+
+  /**
+   * Everything after `after` in send order, used when a room reconnects after
+   * realtime was away. Same RLS and hidden-for-me filter as `messages`.
+   */
+  messagesSince: async (chatId: string, after: number) => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    const hidden = user ? await hiddenMessageIds(chatId, user.id) : [];
+
+    let query = supabase
+      .from('messages')
+      .select('*')
+      .eq('chat_id', chatId)
+      .order('created_at', { ascending: true })
+      .gt('created_at', new Date(after).toISOString())
+      .limit(MESSAGE_PAGE_SIZE + 1);
+
+    if (hidden.length) {
+      query = query.not('id', 'in', idFilter(hidden));
+    }
+
+    const { data, error } = await query;
+    if (error) throw new ApiError(error.message, 400);
+
+    const hiddenSet = new Set(hidden);
+    const messages = (data || [])
+      .filter(row => !hiddenSet.has(row.id))
+      .map(mapMessage);
+
+    return {
+      messages: messages.slice(0, MESSAGE_PAGE_SIZE),
+      hasMore: messages.length > MESSAGE_PAGE_SIZE,
+    };
+  },
+
   sendVoiceMessage: async (
     chatId: string,
     take: { path: string; durationMs: number; waveform?: number[] }
@@ -849,6 +1023,97 @@ export const api = {
       throw new ApiError(error.message, 400);
     }
     return mapMessage(data);
+  },
+
+  /**
+   * A karaoke drop: the vocal take goes to the private `voice` bucket, the
+   * backing reference goes into `music_*`, and the timing/lyrics block rides
+   * in `text` (see `karaoke.ts`) so the row stays self-describing. Imported
+   * backing files live in the private `media` bucket like any other music.
+   */
+  sendKaraokeMessage: async (
+    chatId: string,
+    take: { path: string; durationMs: number; waveform?: number[] },
+    backing: KaraokeBacking,
+    meta: KaraokeMeta
+  ): Promise<Message> => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) throw new ApiError('Not authenticated', 401);
+
+    const stamp = Date.now();
+    const bytes = decodeBase64(await readFileBase64(take.path));
+    const vocalPath = `${chatId}/${user.id}-${stamp}-karaoke.m4a`;
+
+    const { error: uploadError } = await supabase.storage
+      .from('voice')
+      .upload(vocalPath, bytes, { contentType: 'audio/mp4', upsert: false });
+    if (uploadError) throw new ApiError(uploadError.message, 400);
+
+    const uploaded: string[] = [];
+    let musicPath: string | null = null;
+    let musicUrl: string | null = null;
+    let musicTitle = backing.title.slice(0, 120);
+    let musicArtist: string | null = null;
+    let musicArt: string | null = null;
+
+    try {
+      if (backing.source === 'catalog') {
+        musicUrl = backing.url;
+        musicArtist = backing.artist.slice(0, 120);
+        musicArt = backing.artUrl;
+      } else if (backing.source === 'youtube') {
+        musicUrl = `https://www.youtube.com/watch?v=${backing.videoId}`;
+        musicArtist = backing.artist.slice(0, 120);
+        musicArt = backing.artUrl;
+      } else {
+        const mime = backing.mime || 'audio/mpeg';
+        const ext = extensionFor(mime, backing.title, 'm4a');
+        musicPath = `${chatId}/${user.id}-${stamp}-karaoke-backing.${ext}`;
+        if (supportsMedia) {
+          await uploadFile(storageObjectUrl('media', musicPath), backing.path, mime);
+        } else {
+          const response = await fetch(backing.path);
+          const blob = await response.blob();
+          const { error: backingError } = await supabase.storage
+            .from('media')
+            .upload(musicPath, blob, { contentType: mime, upsert: false });
+          if (backingError) throw new ApiError(backingError.message, 400);
+        }
+        uploaded.push(musicPath);
+      }
+
+      const { data, error } = await supabase
+        .from('messages')
+        .insert({
+          chat_id: chatId,
+          sender_id: user.id,
+          text: encodeKaraokeText(meta),
+          kind: 'voice',
+          audio_path: vocalPath,
+          audio_duration_ms: Math.max(0, Math.round(take.durationMs)),
+          audio_waveform:
+            take.waveform && take.waveform.length
+              ? take.waveform.map(v => Math.round(v))
+              : null,
+          music_path: musicPath,
+          music_url: musicUrl,
+          music_title: musicTitle || null,
+          music_artist: musicArtist,
+          music_art: musicArt,
+        })
+        .select()
+        .single();
+
+      if (error) throw new ApiError(error.message, 400);
+      return mapMessage(data);
+    } catch (e) {
+      // Do not leave orphaned files paying rent in the buckets.
+      await supabase.storage.from('voice').remove([vocalPath]);
+      if (uploaded.length) await supabase.storage.from('media').remove(uploaded);
+      throw e;
+    }
   },
 
   /**
@@ -1184,6 +1449,71 @@ export const api = {
         .remove([message.audioPath])
         .catch(() => undefined);
     }
+    return mapMessage(data);
+  },
+
+  /**
+   * Forward a message to another chat.
+   * Sends the message to a new chat as a copy.
+   * @param messageId - the id of the message to forward
+   * @param targetChatId - the chat to forward to
+   * @returns the forwarded message
+   */
+  forwardMessage: async (chatId: string, messageId: string, targetChatId: string) => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) throw new ApiError('Not authenticated', 401);
+
+    // Fetch the original message
+    const { data: original, error: fetchError } = await supabase
+      .from('messages')
+      .select('*')
+      .eq('id', messageId)
+      .single();
+    if (fetchError) throw new ApiError(fetchError.message, 400);
+
+    // Prepare the forwarded message with the same structure but new chat context
+    const forwarded: Partial<Message> = {
+      chatId: targetChatId,
+      senderId: user.id,
+      // Preserve most fields from the original message
+      text: original.text,
+      kind: original.kind,
+      viewLimit: original.viewLimit,
+      // Audio/video specific fields
+      mediaPath: original.mediaPath,
+      mediaKind: original.mediaKind,
+      mediaWidth: original.mediaWidth,
+      mediaHeight: original.mediaHeight,
+      mediaDurationMs: original.mediaDurationMs,
+      mediaThumbPath: original.mediaThumbPath,
+      backdrop: original.backdrop,
+      // Music fields
+      musicPath: original.musicPath,
+      musicUrl: original.musicUrl,
+      musicTitle: original.musicTitle,
+      musicArtist: original.musicArtist,
+      musicArt: original.musicArt,
+      // Shared fields
+      viewCount: original.viewCount,
+      // State defaults
+      deliveredAt: null,
+      readAt: null,
+      pending: true,
+      progress: 0,
+      failed: false,
+      deletedAt: null,
+    };
+
+    // Insert the forwarded message
+    const { data, error } = await supabase
+      .from('messages')
+      .insert(forwarded)
+      .select()
+      .single();
+
+    if (error) throw new ApiError(error.message, 400);
     return mapMessage(data);
   },
 

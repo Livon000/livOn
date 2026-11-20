@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
-import { colors, glow, gradients } from '../theme';
+import { glow, useThemeColors, useThemedStyles, type ResolvedTheme, useTheme } from '../theme';
 
 interface VoiceRecordingOrbProps {
   /** Live duration of the recording in milliseconds */
@@ -31,6 +31,9 @@ export default function VoiceRecordingOrb({
   onSend,
   orbAssetUri,
 }: VoiceRecordingOrbProps) {
+  const colors = useThemeColors();
+  const gradients = useTheme().gradients;
+  const styles = useThemedStyles(makeStyles);
   // Fade and slide entrance
   const enterAnim = useRef(new Animated.Value(0)).current;
 
@@ -227,164 +230,165 @@ export default function VoiceRecordingOrb({
   );
 }
 
-const styles = StyleSheet.create({
-  floatingCard: {
-    position: 'absolute',
-    bottom: 95,
-    left: 20,
-    right: 20,
-    backgroundColor: 'rgba(9, 15, 28, 0.96)',
-    borderColor: 'rgba(124, 92, 255, 0.38)',
-    borderWidth: 1,
-    borderRadius: 28,
-    paddingVertical: 20,
-    paddingHorizontal: 20,
-    alignItems: 'center',
-    zIndex: 99,
-    ...glow('#7C5CFF', 26, 0.42),
-  },
-  headerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginBottom: 4,
-  },
-  recDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: colors.danger,
-    ...glow(colors.danger, 10, 0.9),
-  },
-  headerText: {
-    color: '#E6F7FF',
-    fontSize: 12,
-    fontWeight: '700',
-    letterSpacing: 2.2,
-  },
-  timer: {
-    fontSize: 22,
-    color: colors.text,
-    fontWeight: '300',
-    letterSpacing: 1.5,
-    marginBottom: 16,
-    fontVariant: ['tabular-nums'],
-  },
-  orbContainer: {
-    width: 160,
-    height: 160,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 14,
-  },
-  haloGlow: {
-    position: 'absolute',
-    width: 140,
-    height: 140,
-    borderRadius: 70,
-    backgroundColor: '#8B5CF6',
-    ...glow('#8B5CF6', 32, 0.8),
-  },
-  orbWrapper: {
-    width: 136,
-    height: 136,
-    borderRadius: 68,
-    overflow: 'hidden',
-    backgroundColor: '#0F0C20',
-    borderWidth: 1.5,
-    borderColor: 'rgba(168, 85, 247, 0.55)',
-  },
-  orbImage: {
-    width: '100%',
-    height: '100%',
-  },
-  defaultOrb: {
-    width: '100%',
-    height: '100%',
-    position: 'relative',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  specularGlare: {
-    position: 'absolute',
-    top: 14,
-    left: 22,
-    width: 42,
-    height: 22,
-    borderRadius: 18,
-    backgroundColor: 'rgba(255, 255, 255, 0.42)',
-    transform: [{ rotate: '-28deg' }],
-  },
-  innerCyanAura: {
-    position: 'absolute',
-    bottom: 12,
-    right: 18,
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    backgroundColor: 'rgba(0, 229, 255, 0.28)',
-  },
-  frequencyRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    height: 20,
-    marginBottom: 6,
-  },
-  frequencyBar: {
-    width: 3,
-    borderRadius: 2,
-    backgroundColor: colors.accent,
-  },
-  subHint: {
-    color: colors.subtext,
-    fontSize: 12,
-    letterSpacing: 0.4,
-    marginBottom: 18,
-  },
-  controlPanel: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 22,
-  },
-  circleBtn: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  cancelBtn: {
-    backgroundColor: 'rgba(255, 77, 109, 0.15)',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 77, 109, 0.35)',
-  },
-  cancelText: {
-    color: colors.danger,
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  micActiveBtn: {
-    backgroundColor: 'rgba(124, 92, 255, 0.22)',
-    borderWidth: 1.5,
-    borderColor: colors.purple,
-    ...glow(colors.purple, 12, 0.6),
-  },
-  micEmoji: {
-    fontSize: 20,
-  },
-  sendGradient: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    justifyContent: 'center',
-    alignItems: 'center',
-    ...glow(colors.accent, 14, 0.6),
-  },
-  sendIcon: {
-    color: '#05070D',
-    fontSize: 20,
-    fontWeight: '800',
-  },
-});
+const makeStyles = ({ colors }: ResolvedTheme) =>
+  StyleSheet.create({
+    floatingCard: {
+      position: 'absolute',
+      bottom: 95,
+      left: 20,
+      right: 20,
+      backgroundColor: 'rgba(9, 15, 28, 0.96)',
+      borderColor: 'rgba(124, 92, 255, 0.38)',
+      borderWidth: 1,
+      borderRadius: 28,
+      paddingVertical: 20,
+      paddingHorizontal: 20,
+      alignItems: 'center',
+      zIndex: 99,
+      ...glow('#7C5CFF', 26, 0.42),
+    },
+    headerRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      marginBottom: 4,
+    },
+    recDot: {
+      width: 8,
+      height: 8,
+      borderRadius: 4,
+      backgroundColor: colors.danger,
+      ...glow(colors.danger, 10, 0.9),
+    },
+    headerText: {
+      color: '#E6F7FF',
+      fontSize: 12,
+      fontWeight: '700',
+      letterSpacing: 2.2,
+    },
+    timer: {
+      fontSize: 22,
+      color: colors.text,
+      fontWeight: '300',
+      letterSpacing: 1.5,
+      marginBottom: 16,
+      fontVariant: ['tabular-nums'],
+    },
+    orbContainer: {
+      width: 160,
+      height: 160,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginBottom: 14,
+    },
+    haloGlow: {
+      position: 'absolute',
+      width: 140,
+      height: 140,
+      borderRadius: 70,
+      backgroundColor: '#8B5CF6',
+      ...glow('#8B5CF6', 32, 0.8),
+    },
+    orbWrapper: {
+      width: 136,
+      height: 136,
+      borderRadius: 68,
+      overflow: 'hidden',
+      backgroundColor: '#0F0C20',
+      borderWidth: 1.5,
+      borderColor: 'rgba(168, 85, 247, 0.55)',
+    },
+    orbImage: {
+      width: '100%',
+      height: '100%',
+    },
+    defaultOrb: {
+      width: '100%',
+      height: '100%',
+      position: 'relative',
+      justifyContent: 'center',
+      alignItems: 'center',
+    },
+    specularGlare: {
+      position: 'absolute',
+      top: 14,
+      left: 22,
+      width: 42,
+      height: 22,
+      borderRadius: 18,
+      backgroundColor: 'rgba(255, 255, 255, 0.42)',
+      transform: [{ rotate: '-28deg' }],
+    },
+    innerCyanAura: {
+      position: 'absolute',
+      bottom: 12,
+      right: 18,
+      width: 48,
+      height: 48,
+      borderRadius: 24,
+      backgroundColor: 'rgba(0, 229, 255, 0.28)',
+    },
+    frequencyRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      height: 20,
+      marginBottom: 6,
+    },
+    frequencyBar: {
+      width: 3,
+      borderRadius: 2,
+      backgroundColor: colors.accent,
+    },
+    subHint: {
+      color: colors.subtext,
+      fontSize: 12,
+      letterSpacing: 0.4,
+      marginBottom: 18,
+    },
+    controlPanel: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 22,
+    },
+    circleBtn: {
+      width: 48,
+      height: 48,
+      borderRadius: 24,
+      justifyContent: 'center',
+      alignItems: 'center',
+    },
+    cancelBtn: {
+      backgroundColor: 'rgba(255, 77, 109, 0.15)',
+      borderWidth: 1,
+      borderColor: 'rgba(255, 77, 109, 0.35)',
+    },
+    cancelText: {
+      color: colors.danger,
+      fontSize: 16,
+      fontWeight: '700',
+    },
+    micActiveBtn: {
+      backgroundColor: 'rgba(124, 92, 255, 0.22)',
+      borderWidth: 1.5,
+      borderColor: colors.purple,
+      ...glow(colors.purple, 12, 0.6),
+    },
+    micEmoji: {
+      fontSize: 20,
+    },
+    sendGradient: {
+      width: 48,
+      height: 48,
+      borderRadius: 24,
+      justifyContent: 'center',
+      alignItems: 'center',
+      ...glow(colors.accent, 14, 0.6),
+    },
+    sendIcon: {
+      color: '#05070D',
+      fontSize: 20,
+      fontWeight: '800',
+    },
+  });

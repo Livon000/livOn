@@ -2,6 +2,10 @@
  * Zustand state for one Shadow Call. Mirrors chatStore conventions: a module
  * singleton store, plain setters, and the side-effectful machinery lives in
  * callSignaling.ts which pours state in here for the UI to read.
+ *
+ * A call is always described by `peers` (the remote participants). Direct
+ * calls simply have one peer; Corom calls have up to four. `peer` is kept as
+ * the first peer for the direct-call code paths and older UI copy.
  */
 import { create } from 'zustand';
 
@@ -19,14 +23,44 @@ export type CallState = {
   phase: CallPhase;
   sessionId: string | null;
   chatId: string | null;
+  /** First remote participant (direct calls / the corom host on the callee). */
   peer: CallPeer | null;
+  /** Every remote participant. Direct calls have exactly one. */
+  peers: CallPeer[];
+  /** Who placed the call — decides which side owns each WebRTC offer. */
+  hostId: string | null;
+  /** True when this call belongs to a Corom (group) room. */
+  isCorom: boolean;
+  /** Name of the Corom being called, if any. */
+  coromName: string | null;
+  /**
+   * True once the ring actually landed on the receiver's device. Until then
+   * the caller is only SIGNALING (WhatsApp's "Calling…"); afterwards their
+   * phone is ringing, which livOn calls PROJECTING.
+   */
+  peerRinging: boolean;
+  /**
+   * Which invitees have acknowledged the ring (Corom calls). A direct call
+   * only needs the global `peerRinging` flag.
+   */
+  ringingPeers: Record<string, boolean>;
+  /**
+   * Why a call ended before it linked: drives the copy on the failure banner
+   * and the "call again" affordance. Null while a call is live.
+   */
+  outcome: 'declined' | 'busy' | 'missed' | 'failed' | null;
   micMuted: boolean;
   speakerOn: boolean;
   startedAt: number | null;
   error: string | null;
+  /**
+   * True while the live call is a floating bar instead of the full-screen
+   * overlay. Used by the Donkey table so a call keeps running underneath.
+   */
+  minimized: boolean;
 
-  /** EMA-smoothed levels (0..1): theirs drives their aura's glow. */
-  peerLevel: number;
+  /** EMA-smoothed levels (0..1) keyed by participant id. */
+  peerLevels: Record<string, number>;
   selfLevel: number;
 
   /** Store plumbing — engine writes, UI reads. */
@@ -39,11 +73,19 @@ const initial = {
   sessionId: null as string | null,
   chatId: null as string | null,
   peer: null as CallPeer | null,
+  peers: [] as CallPeer[],
+  hostId: null as string | null,
+  isCorom: false,
+  coromName: null as string | null,
+  peerRinging: false,
+  ringingPeers: {} as Record<string, boolean>,
+  outcome: null as CallState['outcome'],
   micMuted: false,
   speakerOn: true,
   startedAt: null as number | null,
   error: null as string | null,
-  peerLevel: 0,
+  minimized: false,
+  peerLevels: {} as Record<string, number>,
   selfLevel: 0,
 };
 
@@ -51,7 +93,7 @@ export const useCallStore = create<CallState>(set => ({
   ...initial,
   setCall: patch => set(patch),
   reset: () =>
-    set({ ...initial, peerLevel: 0, selfLevel: 0 }),
+    set({ ...initial, peers: [], peerLevels: {}, selfLevel: 0, ringingPeers: {} }),
 }));
 
 /** Imperative snapshot access for the engine. */

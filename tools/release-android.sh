@@ -20,6 +20,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GRADLE="$ROOT/android/app/build.gradle"
 PACKAGE_JSON="$ROOT/package.json"
+PBXPROJ="$ROOT/ios/livOn.xcodeproj/project.pbxproj"
 PROJECT_REF="kysruqhxuwybsunpxudr"
 BUCKET="app-updates"
 SUPABASE_URL="https://${PROJECT_REF}.supabase.co"
@@ -116,6 +117,14 @@ node -e '
     fs.writeFileSync(lockPath, JSON.stringify(lock, null, 2) + "\n");
   }
 ' "$PACKAGE_JSON" "$VERSION"
+
+# Keep the iOS target in lockstep: the App Store build number must also move
+# forward, and an iOS build should never advertise a different version than the
+# APK it shares a CodePush target with.
+if [[ -f "$PBXPROJ" ]]; then
+  perl -0pi -e "s/CURRENT_PROJECT_VERSION = \\d+;/CURRENT_PROJECT_VERSION = ${NEW_CODE};/g" "$PBXPROJ"
+  perl -0pi -e "s/MARKETING_VERSION = [^;]+;/MARKETING_VERSION = ${VERSION};/g" "$PBXPROJ"
+fi
 
 echo "Building release APKs…"
 (cd "$ROOT/android" && ./gradlew assembleRelease)

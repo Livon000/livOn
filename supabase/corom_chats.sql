@@ -116,3 +116,44 @@ begin
   return v_invite.chat_id;
 end;
 $function$;
+
+-- Corom photo: the group's own picture, shown in the chat list, the room header
+-- and the invite screen. Creator-only, and only from this project's public
+-- avatars bucket, so a corom can never be pointed at a remote image.
+alter table public.chats add column if not exists avatar_url text;
+
+create or replace function public.set_corom_avatar(p_chat_id uuid, p_url text)
+returns text
+language plpgsql
+security definer
+set search_path to 'public'
+as $function$
+declare
+  v_me uuid := auth.uid();
+  v_url text := nullif(btrim(coalesce(p_url, '')), '');
+begin
+  if v_me is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  if not exists (
+    select 1 from public.chats
+    where id = p_chat_id and type = 'corom' and created_by = v_me
+  ) then
+    raise exception 'Only the corom creator can change its photo';
+  end if;
+
+  if v_url is not null
+     and v_url !~ ('^https://[a-z0-9.-]+\.supabase\.co/storage/v1/object/public/avatars/'
+                   || v_me::text || '/') then
+    raise exception 'Invalid photo URL';
+  end if;
+
+  update public.chats set avatar_url = v_url where id = p_chat_id;
+  return v_url;
+end;
+$function$;
+
+revoke all on function public.set_corom_avatar(uuid, text) from public;
+revoke all on function public.set_corom_avatar(uuid, text) from anon;
+grant execute on function public.set_corom_avatar(uuid, text) to authenticated;

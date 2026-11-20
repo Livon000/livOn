@@ -5,8 +5,16 @@ import { supabase } from './supabase';
 import { api, type User } from './api';
 import { registerForPush, unregisterPush } from './notifications';
 import { startPresence, stopPresence } from './socket';
-import { startCallRuntime, stopCallRuntime } from './call/callSignaling';
+import { startCallRuntime, stopCallRuntime, handleIncomingCallPush, handleDeclineCallPush } from './call/callSignaling';
+import { loadLocalHistory, syncRemoteHistory } from './call/callHistory';
+import {
+  isIncomingCallLink,
+  isDeclineCallLink,
+  parseIncomingCallLink,
+  parseDeclineCallLink,
+} from './call/callLinks';
 import { openChat, parseChatDeepLink } from './navigation/openChat';
+import { isUpdateLink, requestUpdateCheck } from './updates';
 
 type Session = {
   user: User | null;
@@ -45,7 +53,23 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
   /** Turn an authenticated Supabase user into an app user (creating the row if needed). */
   const hydrate = async (accessToken: string) => {
-    const fresh = await api.ensureProfile();
+    let fresh: User;
+    try {
+      fresh = await api.ensureProfile();
+    } catch (e) {
+      /**
+       * Offline launch: the profile call cannot complete, but a valid session
+       * is already on the device. Falling back to the last saved profile keeps
+       * the cached chats reachable instead of bouncing to the sign-in screen —
+       * signing someone out because they walked into a lift is never right.
+       */
+      const raw = await AsyncStorage.getItem(STORAGE_KEY);
+      const saved = raw ? JSON.parse(raw) : null;
+      if (!saved?.user?.id) throw e;
+      setTokenState(accessToken);
+      setUser(saved.user as User);
+      return;
+    }
     setTokenState(accessToken);
     setUser(fresh);
     await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({ token: accessToken, user: fresh }));
@@ -79,6 +103,23 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         if (access_token && refresh_token) {
           await supabase.auth.setSession({ access_token, refresh_token });
         }
+        return;
+      }
+
+      // Incoming-call notification body / Answer action.
+      if (isIncomingCallLink(url)) {
+        const call = parseIncomingCallLink(url);
+        if (call) handleIncomingCallPush(call, call.auto);
+        return;
+      }
+      // Decline action.
+      if (isDeclineCallLink(url)) {
+        handleDeclineCallPush(parseDeclineCallLink(url));
+        return;
+      }
+      // Update announcement → force a check even if the app never restarted.
+      if (isUpdateLink(url)) {
+        requestUpdateCheck();
         return;
       }
 
@@ -122,6 +163,8 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     if (!user?.id) return;
     startPresence(user.id);
     startCallRuntime(user.id, user.name || 'livOn');
+    // Call history: the device log first (instant), then the account's rows.
+    void loadLocalHistory().then(() => syncRemoteHistory().catch(() => {}));
     return () => {
       stopPresence();
       stopCallRuntime();

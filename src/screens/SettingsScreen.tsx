@@ -14,9 +14,11 @@ import { launchCamera, launchImageLibrary } from 'react-native-image-picker';
 import { api, ApiError } from '../api';
 import { useSession } from '../SessionContext';
 import { pickerErrorText } from '../media';
+import { haptic } from '../haptics';
 import { Avatar } from '../ui';
-import { colors, glow } from '../theme';
+import { glow, useTheme, useThemeColors, useThemedStyles, type ResolvedTheme } from '../theme';
 import { UPDATER_AVAILABLE, getCurrentVersion, requestUpdateCheck } from '../updates';
+import codePush from '@revopush/react-native-code-push';
 import AvatarSheet from '../components/AvatarSheet';
 
 /** Shared image-picker options: a single compressed JPEG for the avatar. */
@@ -26,7 +28,10 @@ const PICK_OPTIONS = {
   selectionLimit: 1,
 };
 
-export default function SettingsScreen() {
+export default function SettingsScreen({ navigation }: any) {
+  const colors = useThemeColors();
+  const styles = useThemedStyles(makeStyles);
+  const theme = useTheme();
   const { user, updateUser, signOut } = useSession();
   const [name, setName] = useState(user?.name ?? '');
   const [about, setAbout] = useState(user?.about ?? '');
@@ -34,10 +39,17 @@ export default function SettingsScreen() {
   const [photoBusy, setPhotoBusy] = useState(false);
   const [sheetVisible, setSheetVisible] = useState(false);
   const [version, setVersion] = useState('');
+  // Label of the silent JS bundle currently running (absent when the app is
+  // running the bundle that shipped inside the APK).
+  const [otaLabel, setOtaLabel] = useState('');
 
   useEffect(() => {
     getCurrentVersion()
       .then(current => setVersion(current.versionName))
+      .catch(() => {});
+    codePush
+      .getUpdateMetadata()
+      .then(pkg => setOtaLabel(pkg?.label ?? ''))
       .catch(() => {});
   }, []);
 
@@ -188,13 +200,37 @@ export default function SettingsScreen() {
           <Text style={styles.readonlyText}>{user?.email || user?.phone}</Text>
         </View>
 
+        <Text style={styles.label}>Style</Text>
+        <TouchableOpacity
+          style={styles.livai}
+          onPress={() => {
+            haptic('light');
+            navigation.navigate('LivAi');
+          }}
+          activeOpacity={0.85}>
+          <View style={styles.livaiGlyph}>
+            <Text style={styles.livaiGlyphText}>✦</Text>
+          </View>
+          <View style={styles.updateBody}>
+            <Text style={styles.updateTitle}>Liv AI</Text>
+            <Text style={styles.updateHint}>
+              Current: {theme.name}
+              {theme.customised ? ' (custom)' : ''} · tap to restyle livOn by chatting
+            </Text>
+          </View>
+          <Text style={styles.updateChevron}>›</Text>
+        </TouchableOpacity>
+
         {UPDATER_AVAILABLE && (
           <>
             <Text style={styles.label}>App</Text>
             <TouchableOpacity style={styles.update} onPress={requestUpdateCheck} activeOpacity={0.8}>
               <View style={styles.updateBody}>
                 <Text style={styles.updateTitle}>Check for updates</Text>
-                <Text style={styles.updateHint}>livOn {version || '…'}</Text>
+                <Text style={styles.updateHint}>
+                  livOn {version || '…'}
+                  {otaLabel ? ` · update ${otaLabel}` : ''}
+                </Text>
               </View>
               <Text style={styles.updateChevron}>›</Text>
             </TouchableOpacity>
@@ -222,67 +258,91 @@ export default function SettingsScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.bg },
-  header: {
-    backgroundColor: colors.header,
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.borderGlow,
-  },
-  headerTitle: { color: colors.accent, fontSize: 22, fontWeight: '800', letterSpacing: 3, textShadowColor: colors.accent, textShadowRadius: 12 },
-  body: { padding: 22, paddingBottom: 60 },
-  photoWrap: { alignItems: 'center', marginBottom: 10 },
-  photoOverlay: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    borderRadius: 55,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(2, 4, 10, 0.55)',
-  },
-  photoHint: { color: colors.link, marginTop: 14, fontSize: 13, letterSpacing: 1 },
-  label: { color: colors.accent, fontSize: 12, fontWeight: '700', marginTop: 24, marginBottom: 6, letterSpacing: 2 },
-  input: {
-    borderBottomWidth: 1,
-    borderBottomColor: colors.borderGlow,
-    paddingVertical: 8,
-    fontSize: 17,
-    color: colors.text,
-  },
-  readonly: {
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-    paddingVertical: 8,
-  },
-  readonlyText: { fontSize: 17, color: colors.subtext },
-  update: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: colors.borderGlow,
-    backgroundColor: colors.panel,
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-  },
-  updateBody: { flex: 1 },
-  updateTitle: { color: colors.text, fontSize: 15, fontWeight: '600' },
-  updateHint: { color: colors.subtext, fontSize: 12, marginTop: 2 },
-  updateChevron: { color: colors.subtext, fontSize: 24, marginLeft: 8 },
-  save: {
-    marginTop: 36,
-    backgroundColor: colors.accent,
-    borderRadius: 10,
-    paddingVertical: 15,
-    alignItems: 'center',
-    ...glow(colors.accent, 14, 0.7),
-  },
-  saveText: { color: colors.bg, fontSize: 16, fontWeight: '800', letterSpacing: 2 },
-  signOut: { marginTop: 24, alignItems: 'center' },
-  signOutText: { color: colors.danger, fontSize: 15, fontWeight: '700', letterSpacing: 1 },
-});
+const makeStyles = ({ colors }: ResolvedTheme) =>
+  StyleSheet.create({
+    safe: { flex: 1, backgroundColor: colors.bg },
+    header: {
+      backgroundColor: colors.header,
+      paddingHorizontal: 18,
+      paddingVertical: 14,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.borderGlow,
+    },
+    headerTitle: { color: colors.accent, fontSize: 22, fontWeight: '800', letterSpacing: 3, textShadowColor: colors.accent, textShadowRadius: 12 },
+    body: { padding: 22, paddingBottom: 60 },
+    photoWrap: { alignItems: 'center', marginBottom: 10 },
+    photoOverlay: {
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      borderRadius: 55,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: 'rgba(2, 4, 10, 0.55)',
+    },
+    photoHint: { color: colors.link, marginTop: 14, fontSize: 13, letterSpacing: 1 },
+    label: { color: colors.accent, fontSize: 12, fontWeight: '700', marginTop: 24, marginBottom: 6, letterSpacing: 2 },
+    input: {
+      borderBottomWidth: 1,
+      borderBottomColor: colors.borderGlow,
+      paddingVertical: 8,
+      fontSize: 17,
+      color: colors.text,
+    },
+    readonly: {
+      borderBottomWidth: 1,
+      borderBottomColor: colors.border,
+      paddingVertical: 8,
+    },
+    readonlyText: { fontSize: 17, color: colors.subtext },
+    update: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      borderWidth: 1,
+      borderColor: colors.borderGlow,
+      backgroundColor: colors.panel,
+      borderRadius: 12,
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+    },
+    updateBody: { flex: 1 },
+    updateTitle: { color: colors.text, fontSize: 15, fontWeight: '600' },
+    updateHint: { color: colors.subtext, fontSize: 12, marginTop: 2 },
+    updateChevron: { color: colors.subtext, fontSize: 24, marginLeft: 8 },
+    livai: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      borderWidth: 1,
+      borderColor: colors.accent,
+      backgroundColor: colors.panelAlt,
+      borderRadius: 14,
+      paddingHorizontal: 14,
+      paddingVertical: 13,
+      ...glow(colors.accent, 12, 0.4),
+    },
+    livaiGlyph: {
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderWidth: 1,
+      borderColor: colors.accent,
+      backgroundColor: colors.panel,
+      marginRight: 12,
+    },
+    livaiGlyphText: { color: colors.accent, fontSize: 18, fontWeight: '800' },
+    save: {
+      marginTop: 36,
+      backgroundColor: colors.accent,
+      borderRadius: 10,
+      paddingVertical: 15,
+      alignItems: 'center',
+      ...glow(colors.accent, 14, 0.7),
+    },
+    saveText: { color: colors.bg, fontSize: 16, fontWeight: '800', letterSpacing: 2 },
+    signOut: { marginTop: 24, alignItems: 'center' },
+    signOutText: { color: colors.danger, fontSize: 15, fontWeight: '700', letterSpacing: 1 },
+  });

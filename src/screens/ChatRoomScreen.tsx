@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   Animated,
+  AppState,
   FlatList,
+  ImageBackground,
   Keyboard,
   KeyboardAvoidingView,
   PanResponder,
@@ -16,11 +18,15 @@ import {
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import LinearGradient from 'react-native-linear-gradient';
+import { useFocusEffect } from '@react-navigation/native';
 import { useSession } from '../SessionContext';
 import { useChatStore } from '../chatStore';
+import { newId } from '../ids';
 import { Avatar } from '../ui';
 import { TypewriterText } from '../components/TypewriterText';
 import { VoiceBubble } from '../components/VoiceBubble';
+import { KaraokeBubble } from '../components/KaraokeBubble';
+import KaraokeScreen from './KaraokeScreen';
 import VoiceRecordingOrb from '../components/VoiceRecordingOrb';
 import MessageActions from '../components/MessageActions';
 import MediaBubble from '../components/MediaBubble';
@@ -28,12 +34,24 @@ import { CoromAvatar } from '../components/CoromAvatar';
 import MediaSheet from '../components/MediaSheet';
 import MediaComposer from '../components/MediaComposer';
 import ShimmerSheen from '../components/ShimmerSheen';
+import ChatEffect from '../components/ChatEffect';
 import { mergeMessage, sameMessage } from '../messageReconcile';
 import { haptic } from '../haptics';
-import { colors, formatDayDivider, formatTime, gradients, glow } from '../theme';
-import { sendMessage, markRead, sendTyping, subscribeToChat, subscribeToTyping } from '../socket';
-import { startCall } from '../call/callSignaling';
+import {
+  formatDayDivider,
+  formatTime,
+  fontFamilyFor,
+  glow,
+  mix,
+  useTheme,
+  useThemeColors,
+  useThemedStyles,
+  type ResolvedTheme,
+} from '../theme';
+import { markRead, sendTyping, subscribeToChat, subscribeToTyping } from '../socket';
+import { startCall, startCoromCall } from '../call/callSignaling';
 import { api, ApiError, signedMediaUrl, type MediaMusic, type Message, type User } from '../api';
+import { encodeKaraokeText, type KaraokeBacking, type KaraokeMeta } from '../karaoke';
 import {
   pickMedia,
   openViewer,
@@ -75,6 +93,7 @@ const NO_MEDIA = {
 } as const;
 
 function Ticks({ msg }: { msg: Message }) {
+  const styles = useThemedStyles(makeStyles);
   if (msg.readAt) {
     return <Text style={[styles.tick, styles.tickRead]}>✓✓</Text>;
   }
@@ -89,6 +108,7 @@ function Ticks({ msg }: { msg: Message }) {
  * and would fight the black-on-cyan button.
  */
 function MicIcon({ color }: { color: string }) {
+  const styles = useThemedStyles(makeStyles);
   return (
     <View style={styles.mic}>
       <View style={[styles.micCapsule, { backgroundColor: color }]} />
@@ -110,6 +130,8 @@ type MessageRowProps = {
   onLongPress: (item: Message) => void;
   onAnimated: (id: string) => void;
   onRetryVoice: (message: Message) => void;
+  onRetryKaraoke: (message: Message) => void;
+  onRetrySend: (message: Message) => void;
 };
 
 /**
@@ -126,7 +148,14 @@ const MessageRow = React.memo(function MessageRowContent({
   onLongPress,
   onAnimated,
   onRetryVoice,
+  onRetryKaraoke,
+  onRetrySend,
 }: MessageRowProps) {
+  const { gradients, chat } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const messageFont = fontFamilyFor(chat.font);
+  const bubbleRadius = chat.bubbleRadius;
+  const bubbleTail = Math.max(2, Math.min(8, Math.round(bubbleRadius * 0.22)));
   const showDivider =
     !previous ||
     new Date(previous.createdAt).toDateString() !== new Date(item.createdAt).toDateString();
@@ -144,7 +173,13 @@ const MessageRow = React.memo(function MessageRowContent({
       ) : null}
       <View style={[styles.bubbleRow, mine ? styles.rowRight : styles.rowLeft]}>
         <Pressable
-          onPress={media ? () => onMediaPress(item) : undefined}
+          onPress={
+            media
+              ? () => onMediaPress(item)
+              : item.failed
+              ? () => onRetrySend(item)
+              : undefined
+          }
           onLongPress={() => onLongPress(item)}
           delayLongPress={320}
           style={({ pressed }) => [styles.bubblePress, pressed && styles.bubblePressed]}>
@@ -162,6 +197,10 @@ const MessageRow = React.memo(function MessageRowContent({
             end={{ x: 0, y: 1 }}
             style={[
               styles.bubble,
+              { borderRadius: bubbleRadius },
+              mine
+                ? { borderTopRightRadius: bubbleTail }
+                : { borderTopLeftRadius: bubbleTail },
               mine ? styles.bubbleMine : styles.bubbleTheirs,
               item.kind === 'voice' && !deleted && styles.bubbleVoice,
               media && !deleted && styles.bubbleMedia,
@@ -179,6 +218,8 @@ const MessageRow = React.memo(function MessageRowContent({
                   {item.kind === 'voice' ? 'Neural Drop deleted' : 'This message was deleted'}
                 </Text>
               </View>
+            ) : item.karaoke ? (
+              <KaraokeBubble message={item} mine={mine} onRetry={onRetryKaraoke} />
             ) : item.kind === 'voice' ? (
               <VoiceBubble message={item} mine={mine} onRetry={onRetryVoice} />
             ) : media ? (
@@ -187,16 +228,25 @@ const MessageRow = React.memo(function MessageRowContent({
               <TypewriterText
                 text={item.text}
                 animate
-                style={styles.bubbleText}
+                style={[styles.bubbleText, { fontFamily: messageFont }]}
                 onDone={() => onAnimated(item.id)}
               />
             ) : (
-              <Text style={styles.bubbleText}>{item.text}</Text>
+              <Text style={[styles.bubbleText, { fontFamily: messageFont }]}>{item.text}</Text>
             )}
             <View style={styles.meta}>
               <Text style={styles.metaTime}>{formatTime(item.createdAt)}</Text>
-              {mine && !deleted ? <Ticks msg={item} /> : null}
-              {mine && deleted ? <Text style={[styles.tick, styles.tickDeleted]}>✓</Text> : null}
+              {mine && deleted ? (
+                <Text style={[styles.tick, styles.tickDeleted]}>✓</Text>
+              ) : mine ? (
+                item.kind === 'text' && item.failed ? (
+                  <Text style={[styles.tick, styles.tickFailed]}>not sent · tap</Text>
+                ) : item.kind === 'text' && item.pending ? (
+                  <Text style={styles.tick}>···</Text>
+                ) : (
+                  <Ticks msg={item} />
+                )
+              ) : null}
             </View>
             {!deleted && item.kind === 'text' ? <ShimmerSheen mine={mine} seed={item.id} /> : null}
           </LinearGradient>
@@ -207,13 +257,23 @@ const MessageRow = React.memo(function MessageRowContent({
 });
 
 export default function ChatRoomScreen({ route, navigation }: any) {
+  const colors = useThemeColors();
+  const theme = useTheme();
+  const gradients = theme.gradients;
+  const chat = theme.chat;
+  const styles = useThemedStyles(makeStyles);
   // Notifications can open a room with no peer attached (and coroms have no
   // single peer at all), so never assume the param exists.
   const peer: User | null = route.params.peer ?? null;
   const chatId: string = route.params.chatId;
   const { user } = useSession();
   /** Fetched so the header is correct even when opened from a notification. */
-  const [chatInfo, setChatInfo] = useState<{ type: 'direct' | 'corom'; name: string | null; createdBy: string | null } | null>(null);
+  const [chatInfo, setChatInfo] = useState<{
+    type: 'direct' | 'corom';
+    name: string | null;
+    avatarUrl: string | null;
+    createdBy: string | null;
+  } | null>(null);
   const [members, setMembers] = useState<User[]>([]);
   const isCorom = chatInfo?.type === 'corom';
   const chatMessages = useChatStore(state => state.messages[chatId]);
@@ -224,6 +284,9 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     [list]
   );
   const loadMessages = useChatStore(state => state.loadMessages);
+  const queueSend = useChatStore(state => state.queueSend);
+  const flushOutbox = useChatStore(state => state.flushOutbox);
+  const catchUp = useChatStore(state => state.catchUp);
   const addOptimistic = useChatStore(state => state.addOptimistic);
   const replaceOptimistic = useChatStore(state => state.replaceOptimistic);
   const removeOptimistic = useChatStore(state => state.removeOptimistic);
@@ -236,6 +299,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
   const [actionTarget, setActionTarget] = useState<Message | null>(null);
   /** Attachment sheet. */
   const [mediaSheet, setMediaSheet] = useState(false);
+  const [karaokeSheet, setKaraokeSheet] = useState(false);
   /** Picked file waiting in the composer. */
   const [mediaDraft, setMediaDraft] = useState<{ media: PickedMedia; viewLimit: number } | null>(
     null
@@ -338,31 +402,51 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     setTypingIds(new Set());
     stickToBottom.current = true;
     loadMessages(chatId).catch(() => {});
-  }, [chatId, loadMessages]);
+    // Anything queued for this room goes out as soon as the screen opens.
+    flushOutbox().catch(() => {});
+  }, [chatId, loadMessages, flushOutbox]);
 
-  // Corom rooms need their name + roster; direct rooms still want the name for
-  // notification-opened screens where `peer` was not supplied.
+  /**
+   * Realtime does not replay. Coming back from the background (or from a dead
+   * socket) has to ask for the rows that landed while we were away, otherwise
+   * a conversation silently goes stale until it is reopened.
+   */
   useEffect(() => {
-    let alive = true;
-    api
-      .chatInfo(chatId)
-      .then(info => {
-        if (!alive) return;
-        setChatInfo(info);
-        if (info?.type === 'corom') {
-          api
-            .coromMembers(chatId)
-            .then(res => {
-              if (alive) setMembers(res.members);
-            })
-            .catch(() => {});
-        }
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [chatId]);
+    const sub = AppState.addEventListener('change', state => {
+      if (state !== 'active') return;
+      catchUp(chatId).catch(() => {});
+      flushOutbox().catch(() => {});
+    });
+    return () => sub.remove();
+  }, [chatId, catchUp, flushOutbox]);
+
+  // Corom rooms need their name, photo + roster; direct rooms still want the
+  // name for notification-opened screens where `peer` was not supplied.
+  // Re-runs on focus so a photo changed on the invite screen shows up here
+  // without reopening the room.
+  useFocusEffect(
+    useCallback(() => {
+      let alive = true;
+      api
+        .chatInfo(chatId)
+        .then(info => {
+          if (!alive) return;
+          setChatInfo(info);
+          if (info?.type === 'corom') {
+            api
+              .coromMembers(chatId)
+              .then(res => {
+                if (alive) setMembers(res.members);
+              })
+              .catch(() => {});
+          }
+        })
+        .catch(() => {});
+      return () => {
+        alive = false;
+      };
+    }, [chatId])
+  );
 
   // Mark read once the data is on screen, debounced so a burst of incoming
   // messages turns into one bulk update instead of one request per bubble.
@@ -436,10 +520,15 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           if (sameMessage(withoutRead, existing)) return;
         }
         applyUpdate(chatId, message);
+      },
+      () => {
+        // The channel dropped and came back: fill the gap it could not deliver.
+        catchUp(chatId).catch(() => {});
+        flushOutbox().catch(() => {});
       }
     );
     return unsub;
-  }, [applyUpdate, chatId, user?.id]);
+  }, [applyUpdate, catchUp, chatId, flushOutbox, user?.id]);
 
   // Live typing from the peer. The store flag means *someone else's*
   // keystrokes, so echoes of our own broadcast are dropped by id.
@@ -457,16 +546,18 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     typingTimer.current = setTimeout(() => sendTyping(chatId, false, user?.id), 1500);
   };
 
-  const onSend = async () => {
+  const onSend = () => {
     const text = draft.trim();
     if (!text) return;
     haptic('medium');
     setDraft('');
     sendTyping(chatId, false, user?.id);
 
-    const tempId = `temp-${Date.now()}`;
-    const optimistic: Message = {
-      id: tempId,
+    // The id is final before the message leaves the phone, so the outbox can
+    // retry it after a tunnel without ever creating a second copy.
+    const id = newId();
+    const outgoing: Message = {
+      id,
       chatId,
       senderId: user!.id,
       text,
@@ -480,27 +571,17 @@ export default function ChatRoomScreen({ route, navigation }: any) {
       ...NO_MEDIA,
       deletedAt: null,
     };
-    addOptimistic(chatId, optimistic);
+    knownIds.current.add(id);
+    queueSend(chatId, outgoing);
+    // Online: this lands now. Offline: it stays queued and drains on reconnect.
+    flushOutbox().catch(() => {});
+  };
 
-    try {
-      const saved = await sendMessage(chatId, peer?.id ?? user?.id ?? '', text);
-      knownIds.current.add(saved.id);
-      replaceOptimistic(chatId, tempId, saved);
-      useChatStore.setState(state => ({
-        chats: state.chats.map(c =>
-          c.id === chatId
-            ? {
-                ...c,
-                lastMessage: { id: saved.id, text: saved.text, senderId: saved.senderId, createdAt: saved.createdAt },
-                user: { ...c.user, ...(peer ?? {}) },
-              }
-            : c
-        ),
-      }));
-    } catch {
-      removeOptimistic(chatId, tempId);
-      addOptimistic(chatId, { ...optimistic, id: `failed-${tempId}`, text: `${text}  ⚠️ not sent` });
-    }
+  /** Re-queue a message the outbox gave up on. */
+  const retrySend = (message: Message) => {
+    haptic('light');
+    queueSend(chatId, { ...message, pending: true, failed: false });
+    flushOutbox().catch(() => {});
   };
 
   // ---------------------------------------------------------------- voice notes
@@ -613,6 +694,136 @@ export default function ChatRoomScreen({ route, navigation }: any) {
       });
     },
     [chatId, sendVoice]
+  );
+
+  /**
+   * Paints the karaoke drop immediately, then swaps in the saved row. The
+   * backing is never re-uploaded for catalog tracks — the URL is the payload —
+   * so what travels is just the vocal take and the LRC block.
+   */
+  const sendKaraoke = useCallback(
+    async ({
+      take,
+      backing,
+      meta,
+    }: {
+      take: { path: string; durationMs: number; waveform?: number[] };
+      backing: KaraokeBacking;
+      meta: KaraokeMeta;
+    }) => {
+      if (!user) return;
+      const tempId = `temp-karaoke-${Date.now()}`;
+      const localBackingUrl =
+        backing.source === 'catalog'
+          ? backing.url
+          : backing.source === 'youtube'
+          ? `https://www.youtube.com/watch?v=${backing.videoId}`
+          : backing.path;
+      const optimistic: Message = {
+        id: tempId,
+        chatId,
+        senderId: user.id,
+        text: encodeKaraokeText(meta),
+        createdAt: Date.now(),
+        deliveredAt: null,
+        readAt: null,
+        kind: 'voice',
+        audioPath: null,
+        audioDurationMs: take.durationMs,
+        waveform: take.waveform ?? null,
+        ...NO_MEDIA,
+        musicUrl: localBackingUrl,
+        musicTitle: backing.title,
+        musicArtist: 'artist' in backing ? backing.artist : null,
+        musicArt: backing.source === 'catalog' || backing.source === 'youtube' ? backing.artUrl : null,
+        karaoke: meta,
+        localUri: take.path,
+        pending: true,
+        deletedAt: null,
+      };
+      addOptimistic(chatId, optimistic);
+
+      try {
+        const saved = await api.sendKaraokeMessage(chatId, take, backing, meta);
+        knownIds.current.add(saved.id);
+        replaceOptimistic(chatId, tempId, saved);
+        useChatStore.setState(state => ({
+          chats: state.chats.map(c =>
+            c.id === chatId
+              ? {
+                  ...c,
+                  user: { ...c.user, ...(peer ?? {}) },
+                  lastMessage: {
+                    id: saved.id,
+                    text: saved.text,
+                    senderId: saved.senderId,
+                    createdAt: saved.createdAt,
+                    kind: 'voice',
+                  },
+                }
+              : c
+          ),
+        }));
+      } catch {
+        useChatStore.setState(state => ({
+          messages: {
+            ...state.messages,
+            [chatId]: (state.messages[chatId] ?? []).map(m =>
+              m.id === tempId ? { ...m, pending: false, failed: true } : m
+            ),
+          },
+        }));
+      }
+    },
+    [chatId, user, peer, addOptimistic, replaceOptimistic]
+  );
+
+  const retryKaraoke = useCallback(
+    (message: Message) => {
+      const meta = message.karaoke;
+      if (!meta || !message.localUri || !message.musicUrl) return;
+      useChatStore.setState(state => ({
+        messages: {
+          ...state.messages,
+          [chatId]: (state.messages[chatId] ?? []).filter(m => m.id !== message.id),
+        },
+      }));
+      const backing: KaraokeBacking = meta.videoId
+        ? {
+            source: 'youtube',
+            videoId: meta.videoId,
+            title: meta.title,
+            artist: meta.artist,
+            artUrl: message.musicArt || '',
+            durationMs: 0,
+          }
+        : message.musicUrl.startsWith('file')
+        ? {
+            source: 'file',
+            path: message.musicUrl,
+            title: meta.title,
+            durationMs: 0,
+            mime: meta.mime || 'audio/mpeg',
+          }
+        : {
+            source: 'catalog',
+            url: message.musicUrl,
+            title: meta.title,
+            artist: meta.artist,
+            artUrl: message.musicArt || '',
+            durationMs: 0,
+          };
+      sendKaraoke({
+        take: {
+          path: message.localUri,
+          durationMs: message.audioDurationMs ?? 0,
+          waveform: message.waveform ?? undefined,
+        },
+        backing,
+        meta,
+      }).catch(() => {});
+    },
+    [chatId, sendKaraoke]
   );
 
   // ---------------------------------------------------------------- deletion
@@ -972,6 +1183,8 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           musicUrl,
           musicTitle: item.musicTitle,
           caption: item.text,
+          // View-once media stays view-once: no save button for the recipient.
+          allowSave: !(limited && !isMine),
         });
         if (limited && !isMine) {
           const updated = await api.consumeMediaView(item);
@@ -1000,6 +1213,18 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     [members]
   );
 
+  /** Everyone else in the Corom — the people a Corom call rings. */
+  const callMembers = useMemo(
+    () =>
+      members
+        .filter(m => m.id !== user?.id)
+        .map(m => ({
+          id: m.id,
+          name: m.name?.trim() || m.phone || m.email || 'Member',
+        })),
+    [members, user?.id]
+  );
+
   const renderMessage = useCallback(
     ({ item, index }: { item: Message; index: number }) => {
       const mine = item.senderId === user?.id;
@@ -1017,6 +1242,8 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           onLongPress={openActions}
           onAnimated={markAnimated}
           onRetryVoice={retryVoice}
+          onRetryKaraoke={retryKaraoke}
+          onRetrySend={retrySend}
         />
       );
     },
@@ -1028,6 +1255,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
       openActions,
       openMessageMedia,
       retryVoice,
+      retryKaraoke,
       typingIds,
       user?.id,
     ]
@@ -1040,6 +1268,37 @@ export default function ChatRoomScreen({ route, navigation }: any) {
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
+      {chat.wallpaper === 'gradient' ? (
+        <LinearGradient
+          colors={[colors.bg, mix(colors.bg, colors.outgoing, 0.55), colors.bg]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={StyleSheet.absoluteFill}
+          pointerEvents="none"
+        />
+      ) : null}
+      {chat.wallpaper === 'photo' && chat.wallpaperImage ? (
+        // The user's own picture, washed so bubbles, timestamps and day
+        // dividers stay readable. Liv AI reads the photo and picks the wash
+        // strength and colour; the neutral default is half a theme wash.
+        <View style={StyleSheet.absoluteFill} pointerEvents="none">
+          <ImageBackground
+            source={{ uri: chat.wallpaperImage }}
+            resizeMode="cover"
+            style={StyleSheet.absoluteFill}
+          />
+          <View
+            style={[
+              StyleSheet.absoluteFill,
+              {
+                backgroundColor: chat.wallpaperTint ?? colors.bg,
+                opacity: chat.wallpaperScrim,
+              },
+            ]}
+          />
+        </View>
+      ) : null}
+      <ChatEffect effect={chat.effect} colors={colors} />
       <LinearGradient
         colors={gradients.glassHeader}
         start={{ x: 0, y: 0 }}
@@ -1062,7 +1321,11 @@ export default function ChatRoomScreen({ route, navigation }: any) {
               navigation.navigate('ContactProfile', { user: peer });
             }
           }}>
-          {isCorom ? <CoromAvatar name={title} size={38} /> : <Avatar user={peer} size={38} />}
+          {isCorom ? (
+            <CoromAvatar name={title} size={38} uri={chatInfo?.avatarUrl} />
+          ) : (
+            <Avatar user={peer} size={38} />
+          )}
           <View style={styles.headerText}>
             <Text style={styles.headerTitle} numberOfLines={1}>
               {title}
@@ -1081,7 +1344,26 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           </View>
           {isCorom ? <Text style={styles.headerQr}>▣</Text> : null}
         </TouchableOpacity>
-        {!isCorom && peer?.id ? (
+        <TouchableOpacity
+          onPress={() => {
+            haptic('medium');
+            navigation.navigate('Donkey', { chatId, chatName: title });
+          }}
+          activeOpacity={0.7}
+          hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}>
+          <Text style={styles.gameGlyph}>♣</Text>
+        </TouchableOpacity>
+        {isCorom && callMembers.length > 0 ? (
+          <TouchableOpacity
+            onPress={() => {
+              haptic('medium');
+              startCoromCall(chatId, title, callMembers);
+            }}
+            activeOpacity={0.7}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 6 }}>
+            <Text style={styles.callGlyph}>◈</Text>
+          </TouchableOpacity>
+        ) : !isCorom && peer?.id ? (
           <TouchableOpacity
             onPress={() => {
               haptic('medium');
@@ -1221,7 +1503,22 @@ export default function ChatRoomScreen({ route, navigation }: any) {
         visible={mediaSheet}
         onClose={() => setMediaSheet(false)}
         onPick={startMediaPick}
+        onKaraoke={
+          supportsMedia && supportsVoice
+            ? () => {
+                Keyboard.dismiss();
+                setKaraokeSheet(true);
+              }
+            : undefined
+        }
       />
+      {supportsMedia && supportsVoice ? (
+        <KaraokeScreen
+          visible={karaokeSheet}
+          onClose={() => setKaraokeSheet(false)}
+          onSend={sendKaraoke}
+        />
+      ) : null}
       <MediaComposer
         visible={!!mediaDraft}
         media={mediaDraft?.media ?? null}
@@ -1244,238 +1541,274 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                 ? 'Neural Drop deleted'
                 : 'This message was deleted'
               : actionTarget.kind === 'voice'
-              ? `Neural Drop · ${formatDuration(actionTarget.audioDurationMs ?? 0)}`
+              ? `${
+                  actionTarget.karaoke ? 'Karaoke' : 'Neural Drop'
+                } · ${formatDuration(actionTarget.audioDurationMs ?? 0)}`
               : actionTarget.kind === 'image' || actionTarget.kind === 'video'
               ? `${mediaLabel(actionTarget)}${actionTarget.musicTitle ? ` · ♪ ${actionTarget.musicTitle}` : ''}`
               : actionTarget.text
             : ''
         }
         kind={actionTarget?.kind ?? 'text'}
+        karaoke={!!actionTarget?.karaoke}
         mine={actionTarget?.senderId === user?.id}
         deleted={!!actionTarget?.deletedAt}
+        canForward={!!actionTarget}
+        messageId={actionTarget?.id}
         onClose={closeActions}
         onDeleteForMe={deleteForMe}
         onDeleteForEveryone={deleteForEveryone}
+        onForward={(messageId: string, targetChatId: string) => {
+          // Open a picker for target chat
+          const chatIds = Object.keys(navigation?.state?.routes ?? {}).filter(
+            route => route !== 'ChatRoomScreen'
+          );
+          if (chatIds.length === 0) {
+            Alert.alert('No chats available', 'Forward the message to an existing chat.');
+            return;
+          }
+          Alert.alert(
+            'Forward message',
+            `Forward to which chat?\n\nAvailable chats: ${chatIds.join('\n')}`,
+            [
+              {
+                text: 'Cancel',
+                onPress: () => {},
+                style: 'cancel'
+              }
+            ]
+          );
+        }}
       />
     </SafeAreaView>
   );
 }
 
-const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.bg },
-  flex: { flex: 1 },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 8,
-    paddingRight: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(0, 229, 255, 0.32)',
-    ...glow(colors.glow, 14, 0.28),
-  },
-  back: { paddingHorizontal: 12, paddingVertical: 6 },
-  backText: { color: colors.accent, fontSize: 30, lineHeight: 30, textShadowColor: colors.accent, textShadowRadius: 10 },
-  headerBody: { flex: 1, flexDirection: 'row', alignItems: 'center' },
-  headerText: { marginLeft: 10, flex: 1 },
-  headerTitle: { color: colors.text, fontSize: 17, fontWeight: '700', letterSpacing: 0.3 },
-  headerSub: { color: colors.accent, fontSize: 12, marginTop: 1, letterSpacing: 0.5 },
-  headerQr: { color: colors.accent, fontSize: 18, marginLeft: 10, opacity: 0.75 },
-  callGlyph: {
-    color: colors.accent,
-    fontSize: 22,
-    paddingHorizontal: 4,
-    textShadowColor: colors.accent,
-    textShadowRadius: 10,
-  },
-  listContent: {
-    flexGrow: 1,
-    paddingVertical: 10,
-    paddingHorizontal: 8,
-  },
-  bubbleRow: { flexDirection: 'row', marginVertical: 3 },
-  rowLeft: { justifyContent: 'flex-start' },
-  rowRight: { justifyContent: 'flex-end' },
-  bubblePress: { maxWidth: '80%' },
-  bubblePressed: { opacity: 0.72 },
-  bubble: {
-    maxWidth: '100%',
-    paddingHorizontal: 12,
-    paddingTop: 8,
-    paddingBottom: 5,
-    borderRadius: 14,
-    borderWidth: 1,
-  },
-  bubbleMine: {
-    borderColor: 'rgba(0, 229, 255, 0.45)',
-    borderTopRightRadius: 3,
-    ...glow(colors.glow, 10, 0.35),
-  },
-  bubbleTheirs: {
-    borderColor: colors.borderGlow,
-    borderTopLeftRadius: 3,
-  },
-  bubbleText: { fontSize: 16, color: colors.text, lineHeight: 22, letterSpacing: 0.2 },
-  senderName: {
-    color: colors.accent,
-    fontSize: 11.5,
-    fontWeight: '800',
-    letterSpacing: 0.4,
-    marginBottom: 4,
-    opacity: 0.9,
-  },
-  bubbleMedia: {
-    paddingHorizontal: 6,
-    paddingTop: 6,
-    paddingBottom: 4,
-  },
-  bubbleVoice: {
-    paddingHorizontal: 8,
-    paddingTop: 6,
-    paddingBottom: 4,
-    borderColor: 'rgba(0, 229, 255, 0.34)',
-    ...glow(colors.glow, 12, 0.3),
-  },
-  bubbleTombstone: {
-    borderColor: 'rgba(30, 45, 66, 0.85)',
-    shadowOpacity: 0,
-    elevation: 0,
-  },
-  tombstone: { flexDirection: 'row', alignItems: 'center', paddingVertical: 1 },
-  tombstoneGlyph: { fontSize: 13, color: colors.subtext, marginRight: 7 },
-  tombstoneText: {
-    color: colors.subtext,
-    fontSize: 14,
-    fontStyle: 'italic',
-    letterSpacing: 0.2,
-  },
-  meta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', marginTop: 3 },
-  metaTime: { fontSize: 11, color: colors.subtext },
-  tick: { fontSize: 11, color: colors.subtext, marginLeft: 4 },
-  tickRead: { color: colors.accent, textShadowColor: colors.accent, textShadowRadius: 6 },
-  tickDeleted: { color: colors.subtext, opacity: 0.7 },
-  dividerWrap: { alignItems: 'center', marginVertical: 10 },
-  divider: {
-    backgroundColor: colors.panelAlt,
-    borderWidth: 1,
-    borderColor: colors.borderGlow,
-    paddingHorizontal: 12,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  dividerText: { color: colors.accent, fontSize: 10, fontWeight: '700', letterSpacing: 2 },
-  composer: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    paddingHorizontal: 8,
-    paddingTop: 18,
-  },
-  input: {
-    flex: 1,
-    backgroundColor: 'rgba(19, 30, 51, 0.72)',
-    borderWidth: 1,
-    borderColor: 'rgba(0, 229, 255, 0.28)',
-    borderRadius: 22,
-    paddingHorizontal: 16,
-    paddingTop: 10,
-    paddingBottom: 10,
-    maxHeight: 120,
-    fontSize: 16,
-    color: colors.text,
-  },
-  sendWrap: { marginLeft: 8, borderRadius: 23, ...glow(colors.accent, 14, 0.8) },
-  sendWrapHot: { ...glow(colors.accent, 20, 1) },
-  send: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  micRecording: { ...glow(colors.danger, 20, 0.9) },
-  attach: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    marginRight: 7,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: 'rgba(0, 229, 255, 0.34)',
-    backgroundColor: 'rgba(19, 30, 51, 0.72)',
-  },
-  attachGlyph: {
-    color: colors.accent,
-    fontSize: 26,
-    fontWeight: '300',
-    marginTop: -3,
-  },
-  sendIdle: { opacity: 0.28, shadowOpacity: 0, elevation: 0 },
-  mic: { width: 16, height: 21, alignItems: 'center' },
-  micCapsule: { width: 7, height: 11, borderRadius: 4 },
-  micArc: {
-    position: 'absolute',
-    top: 5,
-    width: 15,
-    height: 10,
-    borderWidth: 2,
-    borderTopWidth: 0,
-    borderBottomLeftRadius: 8,
-    borderBottomRightRadius: 8,
-  },
-  micStem: { position: 'absolute', top: 14, width: 2, height: 5, borderRadius: 1 },
-  // Recording state of the composer field.
-  recordingBar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderColor: 'rgba(255, 77, 109, 0.45)',
-    backgroundColor: 'rgba(28, 14, 22, 0.82)',
-    minHeight: 44,
-    paddingVertical: 10,
-  },
-  recDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: colors.danger },
-  recTime: {
-    color: colors.text,
-    fontSize: 14,
-    marginLeft: 10,
-    fontVariant: ['tabular-nums'],
-    letterSpacing: 0.5,
-  },
-  meter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    height: 24,
-    marginLeft: 14,
-  },
-  meterBar: {
-    width: 3,
-    borderRadius: 2,
-    backgroundColor: colors.accent,
-    marginRight: 3,
-    opacity: 0.9,
-  },
-  recHint: { marginLeft: 'auto', color: colors.subtext, fontSize: 11, letterSpacing: 0.3 },
-  recHintCancel: { color: colors.danger, fontWeight: '700' },
-  // Three chevrons read as forward motion; the trail fades so the eye lands on
-  // the leading arrow. Tucked tight with negative letter spacing.
-  chevrons: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    // The › glyph sits low inside its line box, so pull the row up to put the
-    // ink — not the text box — dead centre of the circle.
-    marginTop: -8,
-  },
-  chevron: {
-    color: colors.bg,
-    fontSize: 48,
-    lineHeight: 52,
-    fontWeight: '900',
-    letterSpacing: -6,
-    includeFontPadding: false,
-  },
-  chevronMid: { opacity: 0.72 },
-  chevronTrail: { opacity: 0.45 },
-});
+const makeStyles = ({ colors }: ResolvedTheme) =>
+  StyleSheet.create({
+    safe: { flex: 1, backgroundColor: colors.bg },
+    flex: { flex: 1 },
+    header: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingVertical: 8,
+      paddingRight: 14,
+      borderBottomWidth: 1,
+      borderBottomColor: 'rgba(0, 229, 255, 0.32)',
+      ...glow(colors.glow, 14, 0.28),
+    },
+    back: { paddingHorizontal: 12, paddingVertical: 6 },
+    backText: { color: colors.accent, fontSize: 30, lineHeight: 30, textShadowColor: colors.accent, textShadowRadius: 10 },
+    headerBody: { flex: 1, flexDirection: 'row', alignItems: 'center' },
+    headerText: { marginLeft: 10, flex: 1 },
+    headerTitle: { color: colors.text, fontSize: 17, fontWeight: '700', letterSpacing: 0.3 },
+    headerSub: { color: colors.accent, fontSize: 12, marginTop: 1, letterSpacing: 0.5 },
+    headerQr: { color: colors.accent, fontSize: 18, marginLeft: 10, opacity: 0.75 },
+    callGlyph: {
+      color: colors.accent,
+      fontSize: 22,
+      paddingHorizontal: 4,
+      textShadowColor: colors.accent,
+      textShadowRadius: 10,
+    },
+    gameGlyph: {
+      color: colors.accent,
+      fontSize: 18,
+      paddingHorizontal: 4,
+      opacity: 0.85,
+      textShadowColor: colors.accent,
+      textShadowRadius: 10,
+    },
+    listContent: {
+      flexGrow: 1,
+      paddingVertical: 10,
+      paddingHorizontal: 8,
+    },
+    bubbleRow: { flexDirection: 'row', marginVertical: 3 },
+    rowLeft: { justifyContent: 'flex-start' },
+    rowRight: { justifyContent: 'flex-end' },
+    bubblePress: { maxWidth: '80%' },
+    bubblePressed: { opacity: 0.72 },
+    bubble: {
+      maxWidth: '100%',
+      paddingHorizontal: 12,
+      paddingTop: 8,
+      paddingBottom: 5,
+      borderRadius: 14,
+      borderWidth: 1,
+    },
+    bubbleMine: {
+      borderColor: 'rgba(0, 229, 255, 0.45)',
+      borderTopRightRadius: 3,
+      ...glow(colors.glow, 10, 0.35),
+    },
+    bubbleTheirs: {
+      borderColor: colors.borderGlow,
+      borderTopLeftRadius: 3,
+    },
+    bubbleText: { fontSize: 16, color: colors.text, lineHeight: 22, letterSpacing: 0.2 },
+    senderName: {
+      color: colors.accent,
+      fontSize: 11.5,
+      fontWeight: '800',
+      letterSpacing: 0.4,
+      marginBottom: 4,
+      opacity: 0.9,
+    },
+    bubbleMedia: {
+      paddingHorizontal: 6,
+      paddingTop: 6,
+      paddingBottom: 4,
+    },
+    bubbleVoice: {
+      paddingHorizontal: 8,
+      paddingTop: 6,
+      paddingBottom: 4,
+      borderColor: 'rgba(0, 229, 255, 0.34)',
+      ...glow(colors.glow, 12, 0.3),
+    },
+    bubbleTombstone: {
+      borderColor: 'rgba(30, 45, 66, 0.85)',
+      shadowOpacity: 0,
+      elevation: 0,
+    },
+    tombstone: { flexDirection: 'row', alignItems: 'center', paddingVertical: 1 },
+    tombstoneGlyph: { fontSize: 13, color: colors.subtext, marginRight: 7 },
+    tombstoneText: {
+      color: colors.subtext,
+      fontSize: 14,
+      fontStyle: 'italic',
+      letterSpacing: 0.2,
+    },
+    meta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', marginTop: 3 },
+    metaTime: { fontSize: 11, color: colors.subtext },
+    tick: { fontSize: 11, color: colors.subtext, marginLeft: 4 },
+    tickRead: { color: colors.accent, textShadowColor: colors.accent, textShadowRadius: 6 },
+    tickFailed: { color: colors.danger, opacity: 0.95 },
+    tickDeleted: { color: colors.subtext, opacity: 0.7 },
+    dividerWrap: { alignItems: 'center', marginVertical: 10 },
+    divider: {
+      backgroundColor: colors.panelAlt,
+      borderWidth: 1,
+      borderColor: colors.borderGlow,
+      paddingHorizontal: 12,
+      paddingVertical: 4,
+      borderRadius: 8,
+    },
+    dividerText: { color: colors.accent, fontSize: 10, fontWeight: '700', letterSpacing: 2 },
+    composer: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      bottom: 0,
+      flexDirection: 'row',
+      alignItems: 'flex-end',
+      paddingHorizontal: 8,
+      paddingTop: 18,
+    },
+    input: {
+      flex: 1,
+      backgroundColor: 'rgba(19, 30, 51, 0.72)',
+      borderWidth: 1,
+      borderColor: 'rgba(0, 229, 255, 0.28)',
+      borderRadius: 22,
+      paddingHorizontal: 16,
+      paddingTop: 10,
+      paddingBottom: 10,
+      maxHeight: 120,
+      fontSize: 16,
+      color: colors.text,
+    },
+    sendWrap: { marginLeft: 8, borderRadius: 23, ...glow(colors.accent, 14, 0.8) },
+    sendWrapHot: { ...glow(colors.accent, 20, 1) },
+    send: {
+      width: 46,
+      height: 46,
+      borderRadius: 23,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    micRecording: { ...glow(colors.danger, 20, 0.9) },
+    attach: {
+      width: 44,
+      height: 44,
+      borderRadius: 22,
+      marginRight: 7,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderWidth: 1,
+      borderColor: 'rgba(0, 229, 255, 0.34)',
+      backgroundColor: 'rgba(19, 30, 51, 0.72)',
+    },
+    attachGlyph: {
+      color: colors.accent,
+      fontSize: 26,
+      fontWeight: '300',
+      marginTop: -3,
+    },
+    sendIdle: { opacity: 0.28, shadowOpacity: 0, elevation: 0 },
+    mic: { width: 16, height: 21, alignItems: 'center' },
+    micCapsule: { width: 7, height: 11, borderRadius: 4 },
+    micArc: {
+      position: 'absolute',
+      top: 5,
+      width: 15,
+      height: 10,
+      borderWidth: 2,
+      borderTopWidth: 0,
+      borderBottomLeftRadius: 8,
+      borderBottomRightRadius: 8,
+    },
+    micStem: { position: 'absolute', top: 14, width: 2, height: 5, borderRadius: 1 },
+    // Recording state of the composer field.
+    recordingBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      borderColor: 'rgba(255, 77, 109, 0.45)',
+      backgroundColor: 'rgba(28, 14, 22, 0.82)',
+      minHeight: 44,
+      paddingVertical: 10,
+    },
+    recDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: colors.danger },
+    recTime: {
+      color: colors.text,
+      fontSize: 14,
+      marginLeft: 10,
+      fontVariant: ['tabular-nums'],
+      letterSpacing: 0.5,
+    },
+    meter: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      height: 24,
+      marginLeft: 14,
+    },
+    meterBar: {
+      width: 3,
+      borderRadius: 2,
+      backgroundColor: colors.accent,
+      marginRight: 3,
+      opacity: 0.9,
+    },
+    recHint: { marginLeft: 'auto', color: colors.subtext, fontSize: 11, letterSpacing: 0.3 },
+    recHintCancel: { color: colors.danger, fontWeight: '700' },
+    // Three chevrons read as forward motion; the trail fades so the eye lands on
+    // the leading arrow. Tucked tight with negative letter spacing.
+    chevrons: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      // The › glyph sits low inside its line box, so pull the row up to put the
+      // ink — not the text box — dead centre of the circle.
+      marginTop: -8,
+    },
+    chevron: {
+      color: colors.bg,
+      fontSize: 48,
+      lineHeight: 52,
+      fontWeight: '900',
+      letterSpacing: -6,
+      includeFontPadding: false,
+    },
+    chevronMid: { opacity: 0.72 },
+    chevronTrail: { opacity: 0.45 },
+  });

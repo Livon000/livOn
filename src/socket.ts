@@ -1,4 +1,5 @@
 import { supabase } from './supabase';
+import { decodeKaraokeText } from './karaoke';
 import type { Message, User } from './api';
 
 let channels: any[] = [];
@@ -54,6 +55,7 @@ export function mapRow(m: any): Message {
     musicTitle: m.music_title ?? null,
     musicArtist: m.music_artist ?? null,
     musicArt: m.music_art ?? null,
+    karaoke: decodeKaraokeText(m.text),
     viewLimit: m.view_limit ?? 0,
     viewCount: m.view_count ?? 0,
     consumedAt: m.consumed_at ? new Date(m.consumed_at).getTime() : null,
@@ -142,12 +144,19 @@ export function subscribeToTyping(chatId: string, onTyping: TypingListener): () 
 
 export type IncomingMessage = { message: Message; chat: { id: string }; from: User };
 
-/** Stream INSERT (and tombstone UPDATE) events for one open chat. */
+/**
+ * Stream INSERT (and tombstone UPDATE) events for one open chat.
+ *
+ * `onResync` fires every time the channel rejoins after a drop. Realtime does
+ * not replay what it missed, so the room uses that signal to ask for the gap.
+ */
 export function subscribeToChat(
   chatId: string,
   onMessage: (msg: Message) => void,
-  onUpdate?: (msg: Message) => void
+  onUpdate?: (msg: Message) => void,
+  onResync?: () => void
 ) {
+  let everJoined = false;
   const channel = supabase
     .channel(`messages:${chatId}`)
     .on(
@@ -170,7 +179,15 @@ export function subscribeToChat(
       },
       payload => onUpdate?.(mapRow(payload.new))
     )
-    .subscribe();
+    .subscribe((status: string) => {
+      // Only SUBSCRIBED matters, and the flag must survive a drop: clearing it
+      // on CHANNEL_ERROR makes the reconnection look like a first join, which
+      // is exactly the case that must refetch the missed rows.
+      if (status !== 'SUBSCRIBED') return;
+      const reconnected = everJoined;
+      everJoined = true;
+      if (reconnected) onResync?.();
+    });
 
   channels.push(channel);
   return () => {
@@ -185,8 +202,15 @@ export type RealtimeMessage =
 /**
  * One channel for every message row visible to us. RLS scopes it to chats we
  * belong to, which is exactly what the chat list needs.
+ *
+ * `onResync` fires on every rejoin, so the list can refresh and the outbox can
+ * drain as soon as the network is back.
  */
-export function subscribeToAllMessages(onEvent: (e: RealtimeMessage) => void) {
+export function subscribeToAllMessages(
+  onEvent: (e: RealtimeMessage) => void,
+  onResync?: () => void
+) {
+  let everJoined = false;
   const channel = supabase
     .channel('messages:all')
     .on(
@@ -199,7 +223,12 @@ export function subscribeToAllMessages(onEvent: (e: RealtimeMessage) => void) {
       { event: 'UPDATE', schema: 'public', table: 'messages' },
       payload => onEvent({ type: 'update', message: mapRow(payload.new) })
     )
-    .subscribe();
+    .subscribe((status: string) => {
+      if (status !== 'SUBSCRIBED') return;
+      const reconnected = everJoined;
+      everJoined = true;
+      if (reconnected) onResync?.();
+    });
 
   channels.push(channel);
   return () => {

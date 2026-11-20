@@ -15,11 +15,13 @@ import { useChatStore } from '../chatStore';
 import { messagePreview } from '../messageText';
 import { Avatar, StatusDot } from '../ui';
 import { haptic } from '../haptics';
-import { colors, formatListTime, glow, gradients } from '../theme';
+import { formatListTime, glow, useThemedStyles, type ResolvedTheme, useTheme } from '../theme';
 import { subscribeToAllMessages } from '../socket';
 import type { ChatSummary } from '../api';
 
 export default function ChatsScreen({ navigation }: any) {
+  const gradients = useTheme().gradients;
+  const styles = useThemedStyles(makeStyles);
   const { user, connected } = useSession();
   const chats = useChatStore(state => state.chats);
   const loadChats = useChatStore(state => state.loadChats);
@@ -85,9 +87,16 @@ export default function ChatsScreen({ navigation }: any) {
           applyDelivered([m.id]);
         }
       }
-    });
+    },
+    // The socket just came back: the list may have missed inserts while it was
+    // down, and anything typed offline should go out now.
+    () => {
+      loadChats().catch(() => {});
+      useChatStore.getState().flushOutbox().catch(() => {});
+    }
+  );
     return unsub;
-  }, [applyIncoming, applyDelivered, applyRead, applyUpdate, focused, user?.id]);
+  }, [applyIncoming, applyDelivered, applyRead, applyUpdate, focused, loadChats, user?.id]);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -165,6 +174,15 @@ export default function ChatsScreen({ navigation }: any) {
             activeOpacity={0.75}
             onPress={() => {
               haptic('light');
+              navigation.navigate('LivAi');
+            }}
+            style={styles.livaiChip}>
+            <Text style={styles.livaiChipText}>✦ LIV AI</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={() => {
+              haptic('light');
               navigation.navigate('Coroms');
             }}
             style={styles.coromsChip}>
@@ -196,64 +214,80 @@ export default function ChatsScreen({ navigation }: any) {
   );
 }
 
-const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.bg },
-  header: {
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(0, 229, 255, 0.32)',
-    ...glow(colors.glow, 14, 0.28),
-  },
-  headerTitle: {
-    color: colors.accent,
-    fontSize: 22,
-    fontWeight: '800',
-    letterSpacing: 3,
-    textShadowColor: colors.accent,
-    textShadowRadius: 12,
-  },
-  headerRight: { flexDirection: 'row', alignItems: 'center' },
-  coromsChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginRight: 14,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: 'rgba(0, 229, 255, 0.42)',
-    backgroundColor: 'rgba(0, 229, 255, 0.07)',
-  },
-  coromsChipGlyph: { color: colors.accent, fontSize: 12, marginRight: 5 },
-  coromsChipText: { color: colors.accent, fontSize: 10, fontWeight: '800', letterSpacing: 1.4 },
-  row: { flexDirection: 'row', paddingHorizontal: 16, paddingVertical: 12, backgroundColor: colors.bg },
-  rowBody: { flex: 1, marginLeft: 14, justifyContent: 'center' },
-  rowTop: { flexDirection: 'row', alignItems: 'center' },
-  rowTitle: { flex: 1, fontSize: 17, fontWeight: '600', color: colors.text, letterSpacing: 0.3 },
-  time: { fontSize: 12, color: colors.subtext, marginLeft: 8 },
-  timeUnread: { color: colors.accent, fontWeight: '700' },
-  rowBottom: { flexDirection: 'row', alignItems: 'center', marginTop: 3 },
-  preview: { flex: 1, fontSize: 14, color: colors.subtext },
-  typing: { color: colors.accent, fontStyle: 'italic' },
-  previewDeleted: { fontStyle: 'italic', opacity: 0.85 },
-  badge: {
-    minWidth: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: colors.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 6,
-    marginLeft: 8,
-    ...glow(colors.accent, 10, 0.8),
-  },
-  badgeText: { color: colors.bg, fontSize: 12, fontWeight: '800' },
-  sep: { height: 1, backgroundColor: colors.border, marginLeft: 82 },
-  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32 },
-  emptyTitle: { fontSize: 18, fontWeight: '700', color: colors.accent, letterSpacing: 1 },
-  emptyText: { fontSize: 14, color: colors.subtext, marginTop: 8, textAlign: 'center', lineHeight: 20 },
-});
+const makeStyles = ({ colors }: ResolvedTheme) =>
+  StyleSheet.create({
+    safe: { flex: 1, backgroundColor: colors.bg },
+    header: {
+      paddingHorizontal: 18,
+      paddingVertical: 14,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      borderBottomWidth: 1,
+      borderBottomColor: 'rgba(0, 229, 255, 0.32)',
+      ...glow(colors.glow, 14, 0.28),
+    },
+    headerTitle: {
+      color: colors.accent,
+      fontSize: 22,
+      fontWeight: '800',
+      letterSpacing: 3,
+      textShadowColor: colors.accent,
+      textShadowRadius: 12,
+    },
+    headerRight: { flexDirection: 'row', alignItems: 'center' },
+    livaiChip: {
+      marginRight: 10,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: colors.accent,
+      backgroundColor: colors.panelAlt,
+    },
+    livaiChipText: {
+      color: colors.accent,
+      fontSize: 10,
+      fontWeight: '800',
+      letterSpacing: 1.2,
+    },
+    coromsChip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      marginRight: 14,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: 'rgba(0, 229, 255, 0.42)',
+      backgroundColor: 'rgba(0, 229, 255, 0.07)',
+    },
+    coromsChipGlyph: { color: colors.accent, fontSize: 12, marginRight: 5 },
+    coromsChipText: { color: colors.accent, fontSize: 10, fontWeight: '800', letterSpacing: 1.4 },
+    row: { flexDirection: 'row', paddingHorizontal: 16, paddingVertical: 12, backgroundColor: colors.bg },
+    rowBody: { flex: 1, marginLeft: 14, justifyContent: 'center' },
+    rowTop: { flexDirection: 'row', alignItems: 'center' },
+    rowTitle: { flex: 1, fontSize: 17, fontWeight: '600', color: colors.text, letterSpacing: 0.3 },
+    time: { fontSize: 12, color: colors.subtext, marginLeft: 8 },
+    timeUnread: { color: colors.accent, fontWeight: '700' },
+    rowBottom: { flexDirection: 'row', alignItems: 'center', marginTop: 3 },
+    preview: { flex: 1, fontSize: 14, color: colors.subtext },
+    typing: { color: colors.accent, fontStyle: 'italic' },
+    previewDeleted: { fontStyle: 'italic', opacity: 0.85 },
+    badge: {
+      minWidth: 22,
+      height: 22,
+      borderRadius: 11,
+      backgroundColor: colors.accent,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 6,
+      marginLeft: 8,
+      ...glow(colors.accent, 10, 0.8),
+    },
+    badgeText: { color: colors.bg, fontSize: 12, fontWeight: '800' },
+    sep: { height: 1, backgroundColor: colors.border, marginLeft: 82 },
+    empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32 },
+    emptyTitle: { fontSize: 18, fontWeight: '700', color: colors.accent, letterSpacing: 1 },
+    emptyText: { fontSize: 14, color: colors.subtext, marginTop: 8, textAlign: 'center', lineHeight: 20 },
+  });

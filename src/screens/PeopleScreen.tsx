@@ -14,9 +14,11 @@ import { useChatStore } from '../chatStore';
 import { subscribeToPresence, type PresenceState } from '../socket';
 import { Avatar } from '../ui';
 import { AvatarSilhouette } from '../call/AvatarSilhouette';
-import { colors } from '../theme';
+import { useThemeColors, useThemedStyles, type ResolvedTheme } from '../theme';
 
 export default function PeopleScreen({ navigation }: any) {
+  const colors = useThemeColors();
+  const styles = useThemedStyles(makeStyles);
   const [users, setUsers] = useState<User[]>([]);
   const [q, setQ] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -116,45 +118,46 @@ export default function PeopleScreen({ navigation }: any) {
   );
 }
 
-const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.bg },
-  header: {
-    backgroundColor: colors.header,
-    paddingHorizontal: 18,
-    paddingVertical: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.borderGlow,
-  },
-  headerTitle: { color: colors.accent, fontSize: 22, fontWeight: '800', letterSpacing: 3, textShadowColor: colors.accent, textShadowRadius: 12 },
-  searchWrap: { padding: 10, backgroundColor: colors.bg },
-  search: {
-    backgroundColor: colors.panel,
-    borderWidth: 1,
-    borderColor: colors.borderGlow,
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    fontSize: 15,
-    color: colors.text,
-  },
-  row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 11 },
-  errorWrap: { paddingHorizontal: 16, paddingBottom: 8 },
-  errorText: { color: colors.danger, fontSize: 13, lineHeight: 18 },
-  rowBody: { flex: 1, marginLeft: 14 },
-  readyWrap: { alignItems: 'center', marginLeft: 10 },
-  readyLabel: {
-    color: colors.accent,
-    fontSize: 9,
-    fontWeight: '700',
-    letterSpacing: 1,
-    marginTop: 3,
-    textShadowColor: colors.accent,
-    textShadowRadius: 6,
-  },
-  name: { fontSize: 16, fontWeight: '600', color: colors.text },
-  about: { fontSize: 13, color: colors.subtext, marginTop: 2 },
-  sep: { height: 1, backgroundColor: colors.border, marginLeft: 78 },
-  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32 },
-  emptyTitle: { fontSize: 18, fontWeight: '700', color: colors.accent, letterSpacing: 1 },
-  emptyText: { fontSize: 14, color: colors.subtext, marginTop: 8, textAlign: 'center', lineHeight: 20 },
-});
+const makeStyles = ({ colors }: ResolvedTheme) =>
+  StyleSheet.create({
+    safe: { flex: 1, backgroundColor: colors.bg },
+    header: {
+      backgroundColor: colors.header,
+      paddingHorizontal: 18,
+      paddingVertical: 14,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.borderGlow,
+    },
+    headerTitle: { color: colors.accent, fontSize: 22, fontWeight: '800', letterSpacing: 3, textShadowColor: colors.accent, textShadowRadius: 12 },
+    searchWrap: { padding: 10, backgroundColor: colors.bg },
+    search: {
+      backgroundColor: colors.panel,
+      borderWidth: 1,
+      borderColor: colors.borderGlow,
+      borderRadius: 10,
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+      fontSize: 15,
+      color: colors.text,
+    },
+    row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 11 },
+    errorWrap: { paddingHorizontal: 16, paddingBottom: 8 },
+    errorText: { color: colors.danger, fontSize: 13, lineHeight: 18 },
+    rowBody: { flex: 1, marginLeft: 14 },
+    readyWrap: { alignItems: 'center', marginLeft: 10 },
+    readyLabel: {
+      color: colors.accent,
+      fontSize: 9,
+      fontWeight: '700',
+      letterSpacing: 1,
+      marginTop: 3,
+      textShadowColor: colors.accent,
+      textShadowRadius: 6,
+    },
+    name: { fontSize: 16, fontWeight: '600', color: colors.text },
+    about: { fontSize: 13, color: colors.subtext, marginTop: 2 },
+    sep: { height: 1, backgroundColor: colors.border, marginLeft: 78 },
+    empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32 },
+    emptyTitle: { fontSize: 18, fontWeight: '700', color: colors.accent, letterSpacing: 1 },
+    emptyText: { fontSize: 14, color: colors.subtext, marginTop: 8, textAlign: 'center', lineHeight: 20 },
+  });

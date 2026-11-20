@@ -1,6 +1,6 @@
 {
   "name": "livOn",
-  "version": "1.0.19",
+  "version": "1.0.41",
   "private": true,
   "scripts": {
     "android": "react-native run-android",
@@ -10,7 +10,9 @@
     "test": "jest",
     "release": "bash tools/release-android.sh",
     "release:minor": "bash tools/release-android.sh --minor",
-    "release:major": "bash tools/release-android.sh --major"
+    "release:major": "bash tools/release-android.sh --major",
+    "release:ota": "bash tools/release-ota.sh",
+    "publish:ice": "bash tools/publish-ice.sh"
   },
   "dependencies": {
     "@react-native-async-storage/async-storage": "^3.1.1",
@@ -20,6 +22,7 @@
     "@react-navigation/bottom-tabs": "^7.21.0",
     "@react-navigation/native": "^7.5.1",
     "@react-navigation/native-stack": "^7.21.0",
+    "@revopush/react-native-code-push": "^2.6.2",
     "@supabase/supabase-js": "^2.118.0",
     "react": "19.3.0",
     "react-native": "0.88.0",
@@ -29,6 +32,7 @@
     "react-native-screens": "^4.30.0",
     "react-native-url-polyfill": "^4.0.0",
     "react-native-webrtc": "^155.0.1",
+    "react-native-webview": "^14.0.1",
     "zustand": "^5.0.15"
   },
   "devDependencies": {

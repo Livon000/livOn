@@ -8,20 +8,27 @@ import {
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors, glow, gradients } from '../theme';
+import { glow, useThemedStyles, type ResolvedTheme, useTheme } from '../theme';
 
 type Props = {
   visible: boolean;
   /** Trimmed snippet of the bubble being acted on. */
   preview: string;
   kind: 'text' | 'voice' | 'image' | 'video';
+  /** A voice row that is really a karaoke drop. */
+  karaoke?: boolean;
   /** Message is mine — only then can it be deleted for both sides. */
   mine: boolean;
   /** Already a tombstone: only "delete for me" makes sense. */
   deleted: boolean;
+  /** Message is from another user — only then can it be forwarded */
+  canForward: boolean;
+  /** ID of the message to forward (when canForward is true) */
+  messageId?: string;
   onClose: () => void;
   onDeleteForMe: () => void;
   onDeleteForEveryone: () => void;
+  onForward: (messageId: string, targetChatId: string) => void;
 };
 
 function ActionRow({
@@ -37,6 +44,7 @@ function ActionRow({
   danger?: boolean;
   onPress: () => void;
 }) {
+  const styles = useThemedStyles(makeStyles);
   return (
     <Pressable
       onPress={onPress}
@@ -61,14 +69,20 @@ export default function MessageActions({
   visible,
   preview,
   kind,
+  karaoke = false,
   mine,
   deleted,
+  messageId,
+  onForward,
   onClose,
   onDeleteForMe,
   onDeleteForEveryone,
 }: Props) {
+  const gradients = useTheme().gradients;
+  const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const canDeleteForEveryone = mine && !deleted;
+  const canForward = !deleted && !!messageId;
 
   return (
     <Modal
@@ -87,7 +101,9 @@ export default function MessageActions({
             <View style={styles.handle} />
 
             <Text style={styles.eyebrow}>
-              {kind === 'voice'
+              {karaoke
+                ? 'KARAOKE'
+                : kind === 'voice'
                 ? 'NEURAL DROP'
                 : kind === 'image' || kind === 'video'
                 ? 'MEDIA'
@@ -115,6 +131,14 @@ export default function MessageActions({
                   onPress={onDeleteForEveryone}
                 />
               )}
+              {canForward && (
+                <ActionRow
+                  glyph="⇞"
+                  label="Forward"
+                  hint="Forward to another chat"
+                  onPress={() => onForward(messageId!, 'target-chat-id')}
+                />
+              )}
             </View>
 
             <Pressable
@@ -130,135 +154,136 @@ export default function MessageActions({
   );
 }
 
-const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(2, 4, 10, 0.78)',
-    justifyContent: 'flex-end',
-  },
-  sheetWrap: {
-    width: '100%',
-  },
-  sheet: {
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    borderWidth: 1,
-    borderBottomWidth: 0,
-    borderColor: 'rgba(0, 229, 255, 0.22)',
-    paddingHorizontal: 18,
-    paddingTop: 10,
-    ...glow(colors.glow, 26, 0.28),
-  },
-  handle: {
-    alignSelf: 'center',
-    width: 42,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: 'rgba(107, 140, 174, 0.55)',
-    marginBottom: 14,
-  },
-  eyebrow: {
-    color: colors.accentDim,
-    fontSize: 10,
-    letterSpacing: 2.4,
-    fontWeight: '700',
-    marginBottom: 8,
-    paddingLeft: 2,
-  },
-  previewCard: {
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: 'rgba(30, 77, 107, 0.55)',
-    backgroundColor: 'rgba(7, 12, 22, 0.72)',
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    marginBottom: 16,
-  },
-  previewText: {
-    color: colors.text,
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  previewDeleted: {
-    color: colors.subtext,
-    fontStyle: 'italic',
-  },
-  actions: {
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: 'rgba(22, 36, 61, 0.9)',
-    backgroundColor: 'rgba(9, 15, 27, 0.66)',
-    overflow: 'hidden',
-  },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 14,
-    paddingVertical: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: 'rgba(30, 77, 107, 0.45)',
-  },
-  rowPressed: {
-    backgroundColor: 'rgba(0, 229, 255, 0.06)',
-  },
-  rowIcon: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: 12,
-    backgroundColor: 'rgba(0, 229, 255, 0.10)',
-    borderWidth: 1,
-    borderColor: 'rgba(0, 229, 255, 0.28)',
-  },
-  rowIconDanger: {
-    backgroundColor: 'rgba(255, 77, 109, 0.10)',
-    borderColor: 'rgba(255, 77, 109, 0.35)',
-  },
-  rowGlyph: {
-    color: colors.accent,
-    fontSize: 16,
-    lineHeight: 20,
-  },
-  rowGlyphDanger: {
-    color: colors.danger,
-  },
-  rowBody: {
-    flex: 1,
-  },
-  rowLabel: {
-    color: colors.text,
-    fontSize: 15,
-    fontWeight: '600',
-    letterSpacing: 0.2,
-  },
-  rowLabelDanger: {
-    color: colors.danger,
-  },
-  rowHint: {
-    color: colors.subtext,
-    fontSize: 11.5,
-    marginTop: 2,
-    letterSpacing: 0.2,
-  },
-  cancel: {
-    marginTop: 10,
-    height: 48,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: 'rgba(22, 36, 61, 0.9)',
-    backgroundColor: 'rgba(9, 15, 27, 0.66)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  cancelPressed: {
-    backgroundColor: 'rgba(0, 229, 255, 0.07)',
-  },
-  cancelText: {
-    color: colors.subtext,
-    fontSize: 12,
-    fontWeight: '700',
-    letterSpacing: 2.2,
-  },
-});
+const makeStyles = ({ colors }: ResolvedTheme) =>
+  StyleSheet.create({
+    backdrop: {
+      flex: 1,
+      backgroundColor: 'rgba(2, 4, 10, 0.78)',
+      justifyContent: 'flex-end',
+    },
+    sheetWrap: {
+      width: '100%',
+    },
+    sheet: {
+      borderTopLeftRadius: 28,
+      borderTopRightRadius: 28,
+      borderWidth: 1,
+      borderBottomWidth: 0,
+      borderColor: 'rgba(0, 229, 255, 0.22)',
+      paddingHorizontal: 18,
+      paddingTop: 10,
+      ...glow(colors.glow, 26, 0.28),
+    },
+    handle: {
+      alignSelf: 'center',
+      width: 42,
+      height: 4,
+      borderRadius: 2,
+      backgroundColor: 'rgba(107, 140, 174, 0.55)',
+      marginBottom: 14,
+    },
+    eyebrow: {
+      color: colors.accentDim,
+      fontSize: 10,
+      letterSpacing: 2.4,
+      fontWeight: '700',
+      marginBottom: 8,
+      paddingLeft: 2,
+    },
+    previewCard: {
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: 'rgba(30, 77, 107, 0.55)',
+      backgroundColor: 'rgba(7, 12, 22, 0.72)',
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+      marginBottom: 16,
+    },
+    previewText: {
+      color: colors.text,
+      fontSize: 14,
+      lineHeight: 20,
+    },
+    previewDeleted: {
+      color: colors.subtext,
+      fontStyle: 'italic',
+    },
+    actions: {
+      borderRadius: 16,
+      borderWidth: 1,
+      borderColor: 'rgba(22, 36, 61, 0.9)',
+      backgroundColor: 'rgba(9, 15, 27, 0.66)',
+      overflow: 'hidden',
+    },
+    row: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: 14,
+      paddingVertical: 14,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: 'rgba(30, 77, 107, 0.45)',
+    },
+    rowPressed: {
+      backgroundColor: 'rgba(0, 229, 255, 0.06)',
+    },
+    rowIcon: {
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginRight: 12,
+      backgroundColor: 'rgba(0, 229, 255, 0.10)',
+      borderWidth: 1,
+      borderColor: 'rgba(0, 229, 255, 0.28)',
+    },
+    rowIconDanger: {
+      backgroundColor: 'rgba(255, 77, 109, 0.10)',
+      borderColor: 'rgba(255, 77, 109, 0.35)',
+    },
+    rowGlyph: {
+      color: colors.accent,
+      fontSize: 16,
+      lineHeight: 20,
+    },
+    rowGlyphDanger: {
+      color: colors.danger,
+    },
+    rowBody: {
+      flex: 1,
+    },
+    rowLabel: {
+      color: colors.text,
+      fontSize: 15,
+      fontWeight: '600',
+      letterSpacing: 0.2,
+    },
+    rowLabelDanger: {
+      color: colors.danger,
+    },
+    rowHint: {
+      color: colors.subtext,
+      fontSize: 11.5,
+      marginTop: 2,
+      letterSpacing: 0.2,
+    },
+    cancel: {
+      marginTop: 10,
+      height: 48,
+      borderRadius: 16,
+      borderWidth: 1,
+      borderColor: 'rgba(22, 36, 61, 0.9)',
+      backgroundColor: 'rgba(9, 15, 27, 0.66)',
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    cancelPressed: {
+      backgroundColor: 'rgba(0, 229, 255, 0.07)',
+    },
+    cancelText: {
+      color: colors.subtext,
+      fontSize: 12,
+      fontWeight: '700',
+      letterSpacing: 2.2,
+    },
+  });

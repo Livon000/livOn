@@ -19,13 +19,17 @@ import LinearGradient from 'react-native-linear-gradient';
 import { useFocusEffect } from '@react-navigation/native';
 import { api, type CoromSummary } from '../api';
 import { useSession } from '../SessionContext';
+import { useChatStore } from '../chatStore';
 import { CoromAvatar } from '../components/CoromAvatar';
 import { messagePreview } from '../messageText';
 import { haptic } from '../haptics';
-import { colors, formatListTime, glow, gradients } from '../theme';
+import { formatListTime, glow, useThemeColors, useThemedStyles, type ResolvedTheme, useTheme } from '../theme';
 import { parseInviteToken, scanQr, supportsQr } from '../qr';
 
 export default function CoromsScreen({ navigation }: any) {
+  const colors = useThemeColors();
+  const gradients = useTheme().gradients;
+  const styles = useThemedStyles(makeStyles);
   const { user } = useSession();
   const [coroms, setCoroms] = useState<CoromSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -41,6 +45,12 @@ export default function CoromsScreen({ navigation }: any) {
     try {
       const res = await api.coroms();
       setCoroms(res.coroms);
+      // Same head start the 1:1 list gets: opening a corom should hit the
+      // persisted history instead of a spinner.
+      useChatStore
+        .getState()
+        .warmChatIds(res.coroms.slice(0, 4).map(corom => corom.id))
+        .catch(() => {});
       setError(null);
     } catch (e: any) {
       setError(e?.message || 'Could not load your coroms');
@@ -143,7 +153,7 @@ export default function CoromsScreen({ navigation }: any) {
         style={styles.row}
         activeOpacity={0.7}
         onPress={() => openCorom(item)}>
-        <CoromAvatar name={item.name} size={52} />
+        <CoromAvatar name={item.name} size={52} uri={item.avatarUrl} />
         <View style={styles.rowBody}>
           <View style={styles.rowTop}>
             <Text style={styles.rowTitle} numberOfLines={1}>
@@ -327,188 +337,189 @@ export default function CoromsScreen({ navigation }: any) {
   );
 }
 
-const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: colors.bg },
-  header: {
-    paddingHorizontal: 12,
-    paddingVertical: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(0, 229, 255, 0.32)',
-    ...glow(colors.glow, 14, 0.28),
-  },
-  back: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center' },
-  backText: { color: colors.accent, fontSize: 30, lineHeight: 32, marginTop: -2 },
-  headerText: { flex: 1, marginLeft: 2 },
-  headerTitle: {
-    color: colors.accent,
-    fontSize: 19,
-    fontWeight: '800',
-    letterSpacing: 2.4,
-    textShadowColor: colors.accent,
-    textShadowRadius: 12,
-  },
-  headerSub: { color: colors.subtext, fontSize: 10.5, letterSpacing: 0.5, marginTop: 2 },
-  addBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: 'rgba(0, 229, 255, 0.45)',
-    backgroundColor: 'rgba(0, 229, 255, 0.08)',
-  },
-  addGlyph: { color: colors.accent, fontSize: 20, fontWeight: '700', marginTop: -1 },
+const makeStyles = ({ colors }: ResolvedTheme) =>
+  StyleSheet.create({
+    safe: { flex: 1, backgroundColor: colors.bg },
+    header: {
+      paddingHorizontal: 12,
+      paddingVertical: 12,
+      flexDirection: 'row',
+      alignItems: 'center',
+      borderBottomWidth: 1,
+      borderBottomColor: 'rgba(0, 229, 255, 0.32)',
+      ...glow(colors.glow, 14, 0.28),
+    },
+    back: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center' },
+    backText: { color: colors.accent, fontSize: 30, lineHeight: 32, marginTop: -2 },
+    headerText: { flex: 1, marginLeft: 2 },
+    headerTitle: {
+      color: colors.accent,
+      fontSize: 19,
+      fontWeight: '800',
+      letterSpacing: 2.4,
+      textShadowColor: colors.accent,
+      textShadowRadius: 12,
+    },
+    headerSub: { color: colors.subtext, fontSize: 10.5, letterSpacing: 0.5, marginTop: 2 },
+    addBtn: {
+      width: 38,
+      height: 38,
+      borderRadius: 19,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderWidth: 1,
+      borderColor: 'rgba(0, 229, 255, 0.45)',
+      backgroundColor: 'rgba(0, 229, 255, 0.08)',
+    },
+    addGlyph: { color: colors.accent, fontSize: 20, fontWeight: '700', marginTop: -1 },
 
-  joinBar: {
-    marginHorizontal: 14,
-    marginTop: 12,
-    padding: 12,
-    borderRadius: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: 'rgba(0, 229, 255, 0.28)',
-    backgroundColor: 'rgba(0, 229, 255, 0.05)',
-  },
-  joinGlyphWrap: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: 'rgba(0, 229, 255, 0.35)',
-  },
-  joinGlyph: { color: colors.accent, fontSize: 18 },
-  joinBody: { flex: 1, marginLeft: 12 },
-  joinTitle: { color: colors.accent, fontSize: 12, fontWeight: '800', letterSpacing: 1.6 },
-  joinSub: { color: colors.subtext, fontSize: 11.5, marginTop: 2, lineHeight: 15 },
-  joinArrow: { color: colors.accent, fontSize: 24, marginLeft: 6 },
+    joinBar: {
+      marginHorizontal: 14,
+      marginTop: 12,
+      padding: 12,
+      borderRadius: 16,
+      flexDirection: 'row',
+      alignItems: 'center',
+      borderWidth: 1,
+      borderColor: 'rgba(0, 229, 255, 0.28)',
+      backgroundColor: 'rgba(0, 229, 255, 0.05)',
+    },
+    joinGlyphWrap: {
+      width: 38,
+      height: 38,
+      borderRadius: 12,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderWidth: 1,
+      borderColor: 'rgba(0, 229, 255, 0.35)',
+    },
+    joinGlyph: { color: colors.accent, fontSize: 18 },
+    joinBody: { flex: 1, marginLeft: 12 },
+    joinTitle: { color: colors.accent, fontSize: 12, fontWeight: '800', letterSpacing: 1.6 },
+    joinSub: { color: colors.subtext, fontSize: 11.5, marginTop: 2, lineHeight: 15 },
+    joinArrow: { color: colors.accent, fontSize: 24, marginLeft: 6 },
 
-  row: {
-    flexDirection: 'row',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    backgroundColor: colors.bg,
-  },
-  rowBody: { flex: 1, marginLeft: 14, justifyContent: 'center' },
-  rowTop: { flexDirection: 'row', alignItems: 'center' },
-  rowTitle: { flex: 1, fontSize: 17, fontWeight: '600', color: colors.text, letterSpacing: 0.3 },
-  time: { fontSize: 12, color: colors.subtext, marginLeft: 8 },
-  timeUnread: { color: colors.accent, fontWeight: '700' },
-  qrPill: {
-    marginLeft: 8,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: 'rgba(0, 229, 255, 0.4)',
-    backgroundColor: 'rgba(0, 229, 255, 0.08)',
-  },
-  qrPillPressed: { opacity: 0.6 },
-  qrPillText: { color: colors.accent, fontSize: 10, fontWeight: '800', letterSpacing: 1 },
-  rowBottom: { flexDirection: 'row', alignItems: 'center', marginTop: 3 },
-  preview: { flex: 1, fontSize: 14, color: colors.subtext },
-  previewDeleted: { fontStyle: 'italic', opacity: 0.85 },
-  members: { fontSize: 10.5, color: 'rgba(120, 150, 180, 0.85)', marginTop: 3, letterSpacing: 0.3 },
-  badge: {
-    minWidth: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: colors.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 6,
-    marginLeft: 8,
-    ...glow(colors.accent, 10, 0.8),
-  },
-  badgeText: { color: colors.bg, fontSize: 12, fontWeight: '800' },
-  sep: { height: 1, backgroundColor: colors.border, marginLeft: 82 },
+    row: {
+      flexDirection: 'row',
+      paddingHorizontal: 16,
+      paddingVertical: 12,
+      backgroundColor: colors.bg,
+    },
+    rowBody: { flex: 1, marginLeft: 14, justifyContent: 'center' },
+    rowTop: { flexDirection: 'row', alignItems: 'center' },
+    rowTitle: { flex: 1, fontSize: 17, fontWeight: '600', color: colors.text, letterSpacing: 0.3 },
+    time: { fontSize: 12, color: colors.subtext, marginLeft: 8 },
+    timeUnread: { color: colors.accent, fontWeight: '700' },
+    qrPill: {
+      marginLeft: 8,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: 'rgba(0, 229, 255, 0.4)',
+      backgroundColor: 'rgba(0, 229, 255, 0.08)',
+    },
+    qrPillPressed: { opacity: 0.6 },
+    qrPillText: { color: colors.accent, fontSize: 10, fontWeight: '800', letterSpacing: 1 },
+    rowBottom: { flexDirection: 'row', alignItems: 'center', marginTop: 3 },
+    preview: { flex: 1, fontSize: 14, color: colors.subtext },
+    previewDeleted: { fontStyle: 'italic', opacity: 0.85 },
+    members: { fontSize: 10.5, color: 'rgba(120, 150, 180, 0.85)', marginTop: 3, letterSpacing: 0.3 },
+    badge: {
+      minWidth: 22,
+      height: 22,
+      borderRadius: 11,
+      backgroundColor: colors.accent,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 6,
+      marginLeft: 8,
+      ...glow(colors.accent, 10, 0.8),
+    },
+    badgeText: { color: colors.bg, fontSize: 12, fontWeight: '800' },
+    sep: { height: 1, backgroundColor: colors.border, marginLeft: 82 },
 
-  loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  emptyContent: { flexGrow: 1 },
-  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 34 },
-  emptyTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: colors.accent,
-    letterSpacing: 1,
-    marginTop: 18,
-  },
-  emptyText: {
-    fontSize: 14,
-    color: colors.subtext,
-    marginTop: 10,
-    textAlign: 'center',
-    lineHeight: 21,
-  },
-  emptyBtn: {
-    marginTop: 22,
-    paddingHorizontal: 22,
-    paddingVertical: 12,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: 'rgba(0, 229, 255, 0.45)',
-    backgroundColor: 'rgba(0, 229, 255, 0.08)',
-  },
-  emptyBtnText: { color: colors.accent, fontSize: 12, fontWeight: '800', letterSpacing: 1.6 },
+    loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+    emptyContent: { flexGrow: 1 },
+    empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 34 },
+    emptyTitle: {
+      fontSize: 18,
+      fontWeight: '700',
+      color: colors.accent,
+      letterSpacing: 1,
+      marginTop: 18,
+    },
+    emptyText: {
+      fontSize: 14,
+      color: colors.subtext,
+      marginTop: 10,
+      textAlign: 'center',
+      lineHeight: 21,
+    },
+    emptyBtn: {
+      marginTop: 22,
+      paddingHorizontal: 22,
+      paddingVertical: 12,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: 'rgba(0, 229, 255, 0.45)',
+      backgroundColor: 'rgba(0, 229, 255, 0.08)',
+    },
+    emptyBtnText: { color: colors.accent, fontSize: 12, fontWeight: '800', letterSpacing: 1.6 },
 
-  errorBox: {
-    marginHorizontal: 14,
-    marginTop: 10,
-    padding: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 90, 120, 0.5)',
-    backgroundColor: 'rgba(255, 90, 120, 0.08)',
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  errorText: { flex: 1, color: '#ff9db0', fontSize: 12.5 },
-  retryBtn: { marginLeft: 10, paddingHorizontal: 10, paddingVertical: 6 },
-  retryText: { color: colors.accent, fontSize: 11, fontWeight: '800', letterSpacing: 1 },
+    errorBox: {
+      marginHorizontal: 14,
+      marginTop: 10,
+      padding: 12,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: 'rgba(255, 90, 120, 0.5)',
+      backgroundColor: 'rgba(255, 90, 120, 0.08)',
+      flexDirection: 'row',
+      alignItems: 'center',
+    },
+    errorText: { flex: 1, color: '#ff9db0', fontSize: 12.5 },
+    retryBtn: { marginLeft: 10, paddingHorizontal: 10, paddingVertical: 6 },
+    retryText: { color: colors.accent, fontSize: 11, fontWeight: '800', letterSpacing: 1 },
 
-  modalBackdrop: {
-    flex: 1,
-    justifyContent: 'center',
-    padding: 22,
-    backgroundColor: 'rgba(2, 5, 10, 0.7)',
-  },
-  modalCard: {
-    borderRadius: 22,
-    padding: 20,
-    borderWidth: 1,
-    borderColor: 'rgba(0, 229, 255, 0.3)',
-    ...glow(colors.glow, 18, 0.3),
-  },
-  modalKicker: { color: colors.accent, fontSize: 10, fontWeight: '800', letterSpacing: 2, opacity: 0.8 },
-  modalTitle: { color: colors.text, fontSize: 21, fontWeight: '700', marginTop: 6, letterSpacing: 0.3 },
-  modalHint: { color: colors.subtext, fontSize: 12.5, lineHeight: 18, marginTop: 6 },
-  input: {
-    marginTop: 16,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: 'rgba(0, 229, 255, 0.35)',
-    backgroundColor: 'rgba(2, 6, 12, 0.7)',
-    color: colors.text,
-    fontSize: 17,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-  },
-  modalActions: { flexDirection: 'row', justifyContent: 'flex-end', marginTop: 18 },
-  cancelBtn: { paddingHorizontal: 16, paddingVertical: 11, justifyContent: 'center' },
-  cancelText: { color: colors.subtext, fontSize: 12, fontWeight: '700', letterSpacing: 1 },
-  createBtn: {
-    minWidth: 108,
-    paddingHorizontal: 18,
-    paddingVertical: 11,
-    borderRadius: 12,
-    backgroundColor: colors.accent,
-    alignItems: 'center',
-    ...glow(colors.accent, 10, 0.5),
-  },
-  createText: { color: colors.bg, fontSize: 12, fontWeight: '800', letterSpacing: 1.4 },
-});
+    modalBackdrop: {
+      flex: 1,
+      justifyContent: 'center',
+      padding: 22,
+      backgroundColor: 'rgba(2, 5, 10, 0.7)',
+    },
+    modalCard: {
+      borderRadius: 22,
+      padding: 20,
+      borderWidth: 1,
+      borderColor: 'rgba(0, 229, 255, 0.3)',
+      ...glow(colors.glow, 18, 0.3),
+    },
+    modalKicker: { color: colors.accent, fontSize: 10, fontWeight: '800', letterSpacing: 2, opacity: 0.8 },
+    modalTitle: { color: colors.text, fontSize: 21, fontWeight: '700', marginTop: 6, letterSpacing: 0.3 },
+    modalHint: { color: colors.subtext, fontSize: 12.5, lineHeight: 18, marginTop: 6 },
+    input: {
+      marginTop: 16,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: 'rgba(0, 229, 255, 0.35)',
+      backgroundColor: 'rgba(2, 6, 12, 0.7)',
+      color: colors.text,
+      fontSize: 17,
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+    },
+    modalActions: { flexDirection: 'row', justifyContent: 'flex-end', marginTop: 18 },
+    cancelBtn: { paddingHorizontal: 16, paddingVertical: 11, justifyContent: 'center' },
+    cancelText: { color: colors.subtext, fontSize: 12, fontWeight: '700', letterSpacing: 1 },
+    createBtn: {
+      minWidth: 108,
+      paddingHorizontal: 18,
+      paddingVertical: 11,
+      borderRadius: 12,
+      backgroundColor: colors.accent,
+      alignItems: 'center',
+      ...glow(colors.accent, 10, 0.5),
+    },
+    createText: { color: colors.bg, fontSize: 12, fontWeight: '800', letterSpacing: 1.4 },
+  });

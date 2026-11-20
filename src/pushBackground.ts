@@ -19,6 +19,8 @@
  * bundle is evaluated.
  */
 import { NativeModules } from 'react-native';
+import { showCallNotification } from './notifications';
+import { acknowledgeRing } from './call/callSignaling';
 
 /** App's own native module — posts the notification and builds the tap intent. */
 const native: any = (NativeModules as any)?.LivonNotifications ?? null;
@@ -61,6 +63,26 @@ export function registerBackgroundPushHandler(): void {
         const notification = remoteMessage?.notification ?? {};
         const data = remoteMessage?.data ?? {};
 
+        // Incoming calls get the dedicated ringer channel + full-screen intent,
+        // even when the app was killed.
+        if (String(data.type ?? '') === 'call' && data.sessionId) {
+          showCallNotification({
+            sessionId: String(data.sessionId),
+            chatId: String(data.chatId ?? ''),
+            fromId: String(data.fromId ?? ''),
+            name: String(data.name ?? 'livOn'),
+            kind: String(data.kind ?? 'direct'),
+            hostId: String(data.hostId ?? ''),
+            coromName: String(data.coromName ?? ''),
+            // The ring's age anchors whether an Answer tap is still valid.
+            ts: Number(data.ts ?? Date.now()),
+          });
+          // This device is ringing, so the caller can stop saying SIGNALING….
+          // Same helper as the foreground paths, so the acks cannot drift.
+          acknowledgeRing(String(data.sessionId), String(data.fromId ?? ''));
+          return;
+        }
+
         // Android is sent a data-only message, so the title and body travel in
         // `data`; iOS sends them in `notification`.
         const title = String(notification.title ?? data.title ?? 'livOn');
@@ -70,11 +92,17 @@ export function registerBackgroundPushHandler(): void {
 
         if (!native?.showNotification) return;
 
+        // Update announcements should land on the update check, not in a chat.
+        const deepLink =
+          String(data.type ?? '') === 'update'
+            ? 'livon://update'
+            : buildChatDeepLink(chatId, peerId);
+
         native.showNotification(
           `bg-${chatId || 'livon'}-${Date.now()}`,
           title,
           body,
-          buildChatDeepLink(chatId, peerId)
+          deepLink
         );
       } catch {
         // Push handling must never take the app down.

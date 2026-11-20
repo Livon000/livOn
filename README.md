@@ -165,6 +165,14 @@ install prompt.
 - `android/app/src/main/java/com/livon/LivonUpdaterModule.kt` — download + installer.
 - `tools/release-android.sh` — build/upload/publish automation.
 
+# iOS
+
+The iOS target builds and launches on the simulator (verified with Xcode 26.3
+and the iOS 26.3.1 runtime). Publishing still needs the Apple Developer
+Program; Firebase/APNs, CallKit background ringing and the remaining native
+bridges are not wired yet. The exact steps are in
+[`docs/ios.md`](./docs/ios.md).
+
 # Corom Chats
 
 Coroms are private group chats that only exist for their members. There is no

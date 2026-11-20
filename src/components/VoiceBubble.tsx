@@ -10,8 +10,10 @@ import {
   stopAudio,
   supportsVoice,
 } from '../audio';
+import { stopPreview } from '../media';
 import { haptic } from '../haptics';
-import { colors, glow } from '../theme';
+import { glow, useThemeColors, useThemedStyles, type ResolvedTheme } from '../theme';
+import { NeonSpectrum, envelopeFromWaveform } from './NeonSpectrum';
 
 /**
  * One Neural Drop at a time. The native module only keeps a single player, so
@@ -31,64 +33,9 @@ type Props = {
   onRetry?: (message: Message) => void;
 };
 
-/** Bars in the spectrum. Matches the 32 bins the recorder stores. */
-const BAR_COUNT = 32;
-const BAR_MIN = 5;
-const BAR_MAX = 24;
-const BAR_W = 3;
-const BAR_GAP = 2;
-
-/** Cyan -> toxic green -> hot magenta, sampled once. */
-const hslToRgb = (h: number, s: number, l: number) => {
-  const c = (1 - Math.abs(2 * l - 1)) * s;
-  const hp = ((((h % 360) + 360) % 360) / 60);
-  const x = c * (1 - Math.abs((hp % 2) - 1));
-  let r = 0;
-  let g = 0;
-  let b = 0;
-  if (hp < 1) [r, g, b] = [c, x, 0];
-  else if (hp < 2) [r, g, b] = [x, c, 0];
-  else if (hp < 3) [r, g, b] = [0, c, x];
-  else if (hp < 4) [r, g, b] = [0, x, c];
-  else if (hp < 5) [r, g, b] = [x, 0, c];
-  else [r, g, b] = [c, 0, x];
-  const m = l - c / 2;
-  const to = (v: number) => Math.round((v + m) * 255);
-  return `rgb(${to(r)}, ${to(g)}, ${to(b)})`;
-};
-
-/**
- * Hue ramp cyan -> toxic green -> hot magenta. Interpolating in RGB would pass
- * through grey halfway along the row, which kills the neon; walking the hue
- * instead keeps every bar saturated.
- */
-const neon = (t: number) => {
-  const c = Math.max(0, Math.min(1, t));
-  const hue =
-    c < 0.45 ? 187 + (137 - 187) * (c / 0.45) : 137 + (320 - 137) * ((c - 0.45) / 0.55);
-  return hslToRgb(hue, 1, 0.6);
-};
-
-const BAR_COLORS = Array.from({ length: BAR_COUNT }, (_, i) => neon(i / (BAR_COUNT - 1)));
-
-/**
- * Notes recorded before the envelope existed (or a take the mic captured as
- * silence) still deserve a shape. A hash of the message id spreads stable,
- * deterministic bars so no two bubbles look identical.
- */
-const fallbackEnvelope = (id: string): number[] => {
-  let seed = 0;
-  for (let i = 0; i < id.length; i++) seed = (seed * 31 + id.charCodeAt(i)) % 233280;
-  return Array.from({ length: BAR_COUNT }, (_, i) => {
-    seed = (seed * 9301 + 49297) % 233280;
-    const r = seed / 233280;
-    // A gentle arch keeps the row from looking like noise.
-    const arch = 0.45 + 0.55 * Math.sin(((i + 1) / (BAR_COUNT + 1)) * Math.PI);
-    return 0.18 + 0.5 * r * arch;
-  });
-};
-
 export function VoiceBubble({ message, mine, onRetry }: Props) {
+  const colors = useThemeColors();
+  const styles = useThemedStyles(makeStyles);
   const [playing, setPlaying] = useState(false);
   const [busy, setBusy] = useState(false);
   const [position, setPosition] = useState(0);
@@ -206,6 +153,8 @@ export function VoiceBubble({ message, mine, onRetry }: Props) {
     setBusy(true);
     try {
       const source = message.localUri ?? (await voiceUrl(message.audioPath as string));
+      // A karaoke bubble may be holding the media player for its backing track.
+      stopPreview();
       await stopAudio();
       owns.current = true;
       notifyActive(message.id);
@@ -222,29 +171,13 @@ export function VoiceBubble({ message, mine, onRetry }: Props) {
     }
   }, [message.id, message.localUri, message.audioPath, pending, unsent, playing, resetLevel]);
 
-  const envelope = useMemo(() => {
-    const raw = message.waveform;
-    if (!raw || !raw.length) return fallbackEnvelope(message.id);
-
-    const out: number[] = [];
-    for (let i = 0; i < BAR_COUNT; i++) {
-      const start = Math.floor((i * raw.length) / BAR_COUNT);
-      const end = Math.max(start + 1, Math.floor(((i + 1) * raw.length) / BAR_COUNT));
-      let sum = 0;
-      let n = 0;
-      for (let j = start; j < end && j < raw.length; j++) {
-        sum += Math.abs(Number(raw[j]) || 0);
-        n++;
-      }
-      out.push(Math.max(0, Math.min(1, n ? sum / n / 100 : 0)));
-    }
-    return out;
-  }, [message.id, message.waveform]);
+  const envelope = useMemo(
+    () => envelopeFromWaveform(message.waveform, message.id),
+    [message.id, message.waveform]
+  );
 
   const ratio = duration > 0 ? Math.min(1, position / duration) : 0;
   const remaining = Math.max(0, duration - position);
-  /** Float position of the play head in bar units. */
-  const head = ratio * BAR_COUNT;
 
   const label = pending
     ? 'Linking…'
@@ -294,49 +227,13 @@ export function VoiceBubble({ message, mine, onRetry }: Props) {
       </TouchableOpacity>
 
       <View style={styles.body}>
-        <View style={styles.spectrum}>
-          {envelope.map((value, i) => {
-            const lit = i + 0.5 <= head;
-            const hasProgress = head > 0;
-            const dist = Math.abs(i + 0.5 - head);
-            // Gaussian falloff around the play head: only the bars the audio is
-            // touching right now react to the output level.
-            const near = playing ? Math.exp(-(dist * dist) / 4.5) : 0;
-            const ripple = 0.55 + 0.45 * Math.sin(phase.current + i * 0.7);
-            const height = Math.min(
-              36,
-              BAR_MIN + value * (BAR_MAX - BAR_MIN) + near * level * ripple * 12
-            );
-            const color = BAR_COLORS[i];
-            const halo = playing && near > 0.45;
-            return (
-              <View key={i} style={styles.barSlot}>
-                {halo ? (
-                  <View
-                    style={[
-                      styles.halo,
-                      {
-                        height: height + 4,
-                        backgroundColor: color,
-                        opacity: 0.24 * near,
-                      },
-                    ]}
-                  />
-                ) : null}
-                <View
-                  style={[
-                    styles.bar,
-                    {
-                      height,
-                      backgroundColor: color,
-                      opacity: playing ? (lit ? 1 : 0.26) : hasProgress ? (lit ? 0.95 : 0.26) : 0.8,
-                    },
-                  ]}
-                />
-              </View>
-            );
-          })}
-        </View>
+        <NeonSpectrum
+          values={envelope}
+          progress={ratio}
+          playing={playing}
+          level={level}
+          phase={phase.current}
+        />
         <View style={styles.footer}>
           <Text
             style={[
@@ -354,77 +251,59 @@ export function VoiceBubble({ message, mine, onRetry }: Props) {
   );
 }
 
-const styles = StyleSheet.create({
-  wrap: { flexDirection: 'row', alignItems: 'center', width: 210, paddingVertical: 2 },
-  play: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    marginRight: 10,
-  },
-  playMine: {
-    backgroundColor: 'rgba(0, 229, 255, 0.16)',
-    borderColor: colors.accent,
-    ...glow(colors.accent, 8, 0.45),
-  },
-  playTheirs: {
-    backgroundColor: 'rgba(34, 211, 238, 0.10)',
-    borderColor: colors.borderGlow,
-  },
-  playHot: {
-    borderColor: '#39FF88',
-    backgroundColor: 'rgba(57, 255, 136, 0.14)',
-    ...glow('#39FF88', 10, 0.5),
-  },
-  playFailed: { borderColor: colors.danger, backgroundColor: 'rgba(255, 77, 109, 0.10)' },
-  playGlyph: { color: colors.accent, fontSize: 15, marginLeft: 2 },
-  playGlyphFailed: { color: colors.danger, fontSize: 18, marginLeft: 0 },
-  pause: { flexDirection: 'row' },
-  pauseBar: { width: 3, height: 13, borderRadius: 1.5, backgroundColor: '#39FF88', marginHorizontal: 2 },
-  body: { flex: 1 },
-  spectrum: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    height: 38,
-    marginLeft: 2,
-  },
-  barSlot: {
-    width: BAR_W,
-    height: 38,
-    marginRight: BAR_GAP,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  halo: {
-    position: 'absolute',
-    width: BAR_W + 3,
-    borderRadius: 3,
-  },
-  bar: { width: BAR_W, borderRadius: 2 },
-  footer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 1,
-    paddingLeft: 2,
-  },
-  caption: {
-    fontSize: 9,
-    fontWeight: '700',
-    letterSpacing: 1.4,
-    color: '#39FF88',
-    opacity: 0.72,
-  },
-  captionLive: { opacity: 1 },
-  captionFailed: { color: colors.danger, opacity: 0.9 },
-  time: {
-    fontSize: 11,
-    color: colors.subtext,
-    letterSpacing: 0.4,
-    fontVariant: ['tabular-nums'],
-  },
-  timeFailed: { color: colors.danger },
-});
+const makeStyles = ({ colors }: ResolvedTheme) =>
+  StyleSheet.create({
+    wrap: { flexDirection: 'row', alignItems: 'center', width: 210, paddingVertical: 2 },
+    play: {
+      width: 38,
+      height: 38,
+      borderRadius: 19,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderWidth: 1,
+      marginRight: 10,
+    },
+    playMine: {
+      backgroundColor: 'rgba(0, 229, 255, 0.16)',
+      borderColor: colors.accent,
+      ...glow(colors.accent, 8, 0.45),
+    },
+    playTheirs: {
+      backgroundColor: 'rgba(34, 211, 238, 0.10)',
+      borderColor: colors.borderGlow,
+    },
+    playHot: {
+      borderColor: '#39FF88',
+      backgroundColor: 'rgba(57, 255, 136, 0.14)',
+      ...glow('#39FF88', 10, 0.5),
+    },
+    playFailed: { borderColor: colors.danger, backgroundColor: 'rgba(255, 77, 109, 0.10)' },
+    playGlyph: { color: colors.accent, fontSize: 15, marginLeft: 2 },
+    playGlyphFailed: { color: colors.danger, fontSize: 18, marginLeft: 0 },
+    pause: { flexDirection: 'row' },
+    pauseBar: { width: 3, height: 13, borderRadius: 1.5, backgroundColor: '#39FF88', marginHorizontal: 2 },
+    body: { flex: 1 },
+    footer: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginTop: 1,
+      paddingLeft: 2,
+    },
+    caption: {
+      fontSize: 9,
+      fontWeight: '700',
+      letterSpacing: 1.4,
+      color: '#39FF88',
+      opacity: 0.72,
+    },
+    captionLive: { opacity: 1 },
+    captionFailed: { color: colors.danger, opacity: 0.9 },
+    time: {
+      fontSize: 11,
+      color: colors.subtext,
+      letterSpacing: 0.4,
+      fontVariant: ['tabular-nums'],
+    },
+    timeFailed: { color: colors.danger },
+  });

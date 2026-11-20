@@ -72,3 +72,10 @@ jest.mock('react-native-linear-gradient', () => {
   const { View } = require('react-native');
   return { __esModule: true, default: View };
 });
+
+// Safe-area insets come from a native module; the library ships a Jest mock.
+jest.mock('react-native-safe-area-context', () =>
+  require('react-native-safe-area-context/jest/mock').default
+);
+
+// CodePush is a native module; see __mocks__/@revopush/react-native-code-push.js.
