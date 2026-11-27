@@ -927,10 +927,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (removeData && localFirstEnabled()) {
       // User chose "Sign out and remove data on this device": wipe this user's
       // SQLite DB only if the outbox is empty (no pending or failed rows).
-      const pending = pendingMessages(50);
-      if (pending.length > 0) {
+      const unsent = countUnsent();
+      if (unsent > 0) {
         // Outbox not empty: keep the data so messages can be retried later.
-        console.warn('[local-first] cannot remove data: outbox has', pending.length, 'pending/failed rows');
+        console.warn('[local-first] cannot remove data: outbox has', unsent, 'unsent rows');
       } else {
         // Outbox empty: wipe this account's data.
         mirror(() => clearLocalData());

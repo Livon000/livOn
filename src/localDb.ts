@@ -828,6 +828,18 @@ export function pendingMessages(limit = 20): LocalMessage[] {
     .rows.map(toMessage);
 }
 
+/**
+ * Count ALL rows with status 'pending' or 'failed' (no limit, no next_retry_at filter).
+ * This is used for the sign-out warning and the "remove data" gate, because
+ * pendingMessages(50) only looks at the first 50 rows matching the backoff clock.
+ */
+export function countUnsent(): number {
+  const row = localDb().executeSync(
+    `SELECT COUNT(*) AS count FROM messages WHERE status IN ('pending', 'failed')`
+  ).rows[0];
+  return Number(row?.count ?? 0);
+}
+
 /** Earliest moment a queued row wants another attempt (0 when none waits). */
 export function nextRetryAt(): number {
   const row = localDb()

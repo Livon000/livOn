@@ -17,8 +17,8 @@ import {
 } from './call/callLinks';
 import { openChat, parseChatDeepLink } from './navigation/openChat';
 import { isUpdateLink, requestUpdateCheck } from './updates';
-import { allQueued, hydrateOutbox } from './outbox';
-import { pendingMessages } from './localDb';
+import { allQueued, hydrateOutbox, countUnsent } from './localDb';
+import { outboxItems } from './outbox';
 
 type Session = {
   user: User | null;
@@ -285,15 +285,15 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       },
       async signOut() {
         // Check for pending or failed outbox rows before signing out.
-        // SQLite pending messages (only available when localFirst is enabled):
-        const pendingSqlite = pendingMessages(50);
-        const hasSqlitePending = pendingSqlite.some(m => m.status === 'pending' || m.status === 'failed');
+        // SQLite: count ALL unsent rows (no limit, no next_retry_at filter).
+        const unsentCount = countUnsent();
         // AsyncStorage outbox:
         await hydrateOutbox();
-        const hasAsyncPending = allQueued().some(m => m.status === 'pending' || m.attempts > 0);
+        const asyncOutbox = allQueued();
+        const hasAsyncPending = asyncOutbox.some(m => m.status === 'pending' || m.attempts > 0);
 
         // Determine which outbox warning, if any, to show.
-        const outboxWarning = hasSqlitePending || hasAsyncPending;
+        const outboxWarning = unsentCount > 0 || hasAsyncPending;
 
         // Offer three choices: Cancel, Sign out (keep data), Sign out and remove data.
         if (outboxWarning) {
@@ -320,8 +320,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
         // Verify outbox is empty if removing data.
         if (removeData) {
-          const pending = pendingMessages(50);
-          if (pending.length > 0) {
+          if (unsentCount > 0) {
             window.alert(
               'Cannot remove data: the outbox has pending or failed messages.\n\n' +
               'Sign out will keep the outbox intact so messages can be retried later.
