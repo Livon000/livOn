@@ -1,12 +1,7 @@
 import { DeviceEventEmitter, NativeModules, PermissionsAndroid, Platform } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
-/**
- * Voice notes.
- *
- * Recording and playback are handled by the in-app `LivonAudio` native module
- * (MediaRecorder / MediaPlayer) so the app carries no audio dependency. The
- * JS side here is just the typed surface plus the event plumbing.
- */
+/** Voice notes. */
 
 const Native: any = NativeModules.LivonAudio;
 
@@ -29,11 +24,9 @@ export type AudioEvent =
   | 'onPlaybackProgress'
   | 'onPlaybackLevel'
   | 'onPlaybackEnd'
-  | 'onPlaybackError'
   | 'onPlaybackPaused';
 
-/**
- * Native events land on the global device emitter. NativeEventEmitter would
+/** Native events land on the global device emitter. NativeEventEmitter would
  * also work, but it needs the module to implement addListener/removeListeners
  * and adds a hop that the new architecture can drop; the global emitter is the
  * direct path the events actually travel.
@@ -44,11 +37,53 @@ export function onAudioEvent(event: AudioEvent, listener: (payload: any) => void
   return () => sub.remove();
 }
 
+const MIC_ASKED_KEY = '@livon/micAsked';
+
 /**
- * Asks for the microphone. Called when the chat opens rather than mid-press,
- * because a permission dialog appearing under a held finger would cancel the
- * gesture the user just started.
+ * Asks for the microphone and reports how it ended.
+ * `blocked` is Android's "Don't ask again": the OS will not show the dialog any
+ * more, so the caller must stop asking and point at Settings instead.
+ * The 'asked-once' flag (stored in AsyncStorage) ensures the system prompt
+ * is shown only on the first request; afterwards we read the live status
+ * and return based on the flag.
  */
+export type MicPermissionResult = 'granted' | 'denied' | 'blocked';
+
+export async function requestMicPermission(): Promise<MicPermissionResult> {
+  if (Platform.OS === 'ios') return 'granted';
+  if (!supportsVoice) return 'denied';
+
+  // Always read the live permission status first.
+  const live = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
+  if (live) return 'granted';
+
+  // Check the 'asked-once' flag: if the user has permanently blocked us,
+  // do not show the system prompt again – point at Settings instead.
+  const askedBefore = await AsyncStorage.getItem(MIC_ASKED_KEY);
+  if (askedBefore === '1') {
+    // User permanently blocked (Android "Don't ask again"); do not prompt.
+    return 'blocked';
+  }
+
+  // First request: show the system prompt and remember that we asked.
+  const result = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO, {
+    title: 'Microphone',
+    message: 'livOn needs the microphone to record Neural Drops.',
+    buttonPositive: 'Allow',
+    buttonNegative: 'Not now',
+  });
+  if (result === PermissionsAndroid.RESULTS.GRANTED) {
+    // Remember that we asked (so we don't prompt again).
+    await AsyncStorage.setItem(MIC_ASKED_KEY, '1').catch(() => {});
+    return 'granted';
+  }
+  // User denied (but not permanently blocked – they can change in Settings).
+  // Still remember that we asked so the prompt doesn't repeat endlessly.
+  await AsyncStorage.setItem(MIC_ASKED_KEY, '1').catch(() => {});
+  return result === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN ? 'blocked' : 'denied';
+}
+
+/** Call-time helper: a call should ask every time it starts, voice notes should not. */
 export async function ensureMicPermission(): Promise<boolean> {
   // iOS has no PermissionsAndroid: the only grant a call needs is the system
   // microphone prompt, which WebRTC's getUserMedia raises itself.
@@ -57,13 +92,10 @@ export async function ensureMicPermission(): Promise<boolean> {
   const already = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
   if (already) return true;
 
-  const result = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO, {
-    title: 'Microphone',
-    message: 'livOn needs the microphone to record Neural Drops.',
-    buttonPositive: 'Allow',
-    buttonNegative: 'Not now',
-  });
-  return result === PermissionsAndroid.RESULTS.GRANTED;
+  // For calls, we still request once; the flag from requestMicPermission
+  // is used by the UI to decide whether to show the hint.
+  const result = await requestMicPermission();
+  return result === 'granted';
 }
 
 export async function hasMicPermission(): Promise<boolean> {
@@ -114,8 +146,7 @@ export async function resumeAudio(): Promise<boolean> {
   return Native.resumePlayback();
 }
 
-/**
- * Moves the play head, in ms. Safe at any point in a note's life: a seek that
+/** Moves the play head, in ms. Safe at any point in a note's life: a seek that
  * lands while the file is still preparing is queued by the native module, one
  * that races the end of a note resolves quietly.
  */

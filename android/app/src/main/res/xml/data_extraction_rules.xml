@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12+. Same rule as backup_rules.xml, split by transport because cloud
+  backup and device-to-device transfer are configured separately there.
+-->
+<data-extraction-rules>
+  <cloud-backup>
+    <exclude domain="database" path="." />
+    <exclude domain="file" path="." />
+  </cloud-backup>
+  <device-transfer>
+    <exclude domain="database" path="." />
+    <exclude domain="file" path="." />
+  </device-transfer>
+</data-extraction-rules>

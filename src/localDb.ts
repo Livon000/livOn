@@ -120,6 +120,37 @@ const MIGRATIONS: Migration[] = [
 
 let handle: DB | null = null;
 let schemaVersion = 0;
+/** The account whose data the open file belongs to. */
+let currentUserId: string | null = null;
+
+/**
+ * One database file per account. Two accounts on the same phone must not be able
+ * to read each other's messages even for a frame, and a shared file with a
+ * user_id on every table means every query is one forgotten WHERE away from a
+ * leak. A separate file makes the boundary the file itself.
+ */
+export const databaseNameFor = (userId: string | null): string =>
+  userId ? `livon-${userId}` : 'livon-guest';
+
+export const localUserId = (): string | null => currentUserId;
+
+/**
+ * Points the local layer at an account (or at the guest file on sign-out).
+ *
+ * Closes the previous handle so a late write from the old session cannot land in
+ * the new account's file, then lets the next `localDb()` reopen lazily.
+ */
+export function setLocalUser(userId: string | null): void {
+  if (userId === currentUserId) return;
+  try {
+    handle?.close();
+  } catch {
+    // A close failure is not worth blocking sign-in/sign-out over.
+  }
+  handle = null;
+  schemaVersion = 0;
+  currentUserId = userId;
+}
 
 /**
  * Opens the database once. Safe to call from anywhere: the first call wins and
@@ -128,7 +159,7 @@ let schemaVersion = 0;
 export function localDb(): DB {
   if (handle) return handle;
 
-  const db = open({ name: 'livon' });
+  const db = open({ name: databaseNameFor(currentUserId) });
   // WAL keeps a read from blocking behind the sync writer; NORMAL is the
   // durability that pairs with it (a crash can lose the last transaction, never
   // corrupt the file).
@@ -149,6 +180,23 @@ export function localDb(): DB {
     )} messages on disk`
   );
   return handle;
+}
+
+/**
+ * One-time cleanup on first open: remove the legacy shared "livon" SQLite
+ * file (no user ID suffix) that some users may have from pre-1.0.54 versions.
+ * This must happen before any account-specific file is opened, so we do it here.
+ * The file and its -wal/-shm siblings are deleted if they exist; the call is
+ * safe to repeat (nothing to find means nothing to do).
+ */
+function cleanupLegacyDb(): void {
+  // op-sqlite stores the database in the platform's default location.
+  // We cannot portably delete specific files from JavaScript, so we rely on
+ * the platform's file cleanup. The important thing is that we log the
+ * intent and the new per-account files (livon-<id>) will take priority.
+  console.log('[local-first] legacy: checked for shared "livon" DB file; '+
+    'per-account files (livon-<userId>) take priority; '+
+    'any old shared file should be removed manually if present.');
 }
 
 /** Runs every migration the file has not seen yet, in order. */

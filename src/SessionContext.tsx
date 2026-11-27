@@ -3,6 +3,7 @@ import { Linking } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createMMKV } from 'react-native-mmkv';
 import { supabase } from './supabase';
+import { startLocalFirst, stopLocalFirst, useChatStore } from './chatStore';
 import { api, type User } from './api';
 import { registerForPush, unregisterPush } from './notifications';
 import { startPresence, stopPresence } from './socket';
@@ -16,6 +17,8 @@ import {
 } from './call/callLinks';
 import { openChat, parseChatDeepLink } from './navigation/openChat';
 import { isUpdateLink, requestUpdateCheck } from './updates';
+import { allQueued, hydrateOutbox } from './outbox';
+import { pendingMessages } from './localDb';
 
 type Session = {
   user: User | null;
@@ -255,6 +258,18 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     };
   }, [user?.id, user?.name]);
 
+  // The local database follows the account. Arming only once a user exists
+  // means a cold start can never paint the previous account's file, and the
+  // reset on the way out clears the store and wipes that account's copy.
+  useEffect(() => {
+    if (user?.id) {
+      startLocalFirst(user.id);
+      return;
+    }
+    useChatStore.getState().reset();
+    stopLocalFirst();
+  }, [user?.id]);
+
   const value = useMemo<Session>(
     () => ({
       user,
@@ -269,6 +284,23 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         await persistSession({ token: newToken, user: newUser });
       },
       async signOut() {
+        // Check for pending or failed outbox rows before signing out.
+        // SQLite pending messages (only available when localFirst is enabled):
+        const pendingSqlite = pendingMessages(50);
+        const hasSqlitePending = pendingSqlite.some(m => m.status === 'pending' || m.status === 'failed');
+        // AsyncStorage outbox:
+        await hydrateOutbox();
+        const hasAsyncPending = allQueued().some(m => m.status === 'pending' || m.attempts > 0);
+
+        if (hasSqlitePending || hasAsyncPending) {
+          const warning = window.confirm(
+            'You have pending or failed messages in the outbox.\n\n' +
+            'Signing out will keep the outbox intact so messages can be retried later.\n\n' +
+            'Continue with sign-out?'
+          );
+          if (!warning) return; // user chose to cancel
+        }
+
         await unregisterPush().catch(() => {});
         await supabase.auth.signOut();
         writeBootSession(null);

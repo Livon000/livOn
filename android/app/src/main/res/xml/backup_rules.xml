@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 11 and below. Backups are already off (`android:allowBackup="false"`),
+  but the chat database is the one file that must never leave the device even if
+  that flag is ever flipped: it is plaintext history for one account.
+-->
+<full-backup-content>
+  <exclude domain="database" path="." />
+  <exclude domain="file" path="." />
+</full-backup-content>

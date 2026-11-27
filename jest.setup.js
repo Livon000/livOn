@@ -1,5 +1,10 @@
 /* eslint-env jest */
 
+// The pre-existing suites assert the network-first behaviour; the local layer
+// has its own tests with a stubbed database. Pin the old path here instead of
+// teaching production code about JEST_WORKER_ID.
+globalThis.__LIVON_LOCAL_FIRST__ = false;
+
 // AsyncStorage is a native module — stub it for tests.
 jest.mock('@react-native-async-storage/async-storage', () => {
   let store = {};

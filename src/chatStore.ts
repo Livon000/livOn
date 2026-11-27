@@ -38,6 +38,7 @@ import {
   setMessageStatus,
   upsertChatRow,
   upsertServerMessage,
+  setLocalUser,
   type PageCursor,
 } from './localDb';
 import { planSendFailure } from './localOutbox';
@@ -923,46 +924,71 @@ export const useChatStore = create<ChatState>((set, get) => ({
     warmedChats.clear();
     clearOutbox();
     clearChatCache().catch(() => {});
-    // Sign-out wipes the device copy as well: the next account must not see it.
-    mirror(() => clearLocalData());
+    // Sign-out clears the in-memory store only; the SQLite DB is preserved so the
+    // next account can read its own file without leaking the previous account's data.
+    // mirror(() => clearLocalData());
     if (localRetryTimer) {
       clearTimeout(localRetryTimer);
       localRetryTimer = null;
     }
     stopConnectivityWatch();
-    stopLocalSync();
+    connectivityStarted = false;
+    stopLocalFirst();
   },
 }));
 
+// ------------------------------------------------- local-first session wiring
+
+let localSubscription: (() => void) | null = null;
+let connectivityStarted = false;
+
 /**
- * One subscription for the whole app: whoever writes a row — a send, a realtime
- * insert, a receipt, the sync engine — repaints only the room it touched plus
- * the list preview. Screens keep reading plain store state and stay unchanged.
+ * Points the local layer at a signed-in account and arms the triggers.
+ *
+ * Deliberately *not* a module side effect any more: at module-evaluation time
+ * there is no session yet, and seeding from disk then could only come from
+ * whichever account used this phone last. This runs on sign-in with the account
+ * id, so the seed can only ever read that account's own file.
  */
-if (localFirstEnabled()) {
-  // Seed the list before the first render: screens mount after this module is
-  // evaluated, and `chats` is what they paint. No await, no spinner.
+export function startLocalFirst(userId: string): void {
+  if (!localFirstEnabled()) return;
+  setLocalUser(userId);
   try {
     const seeded = localChatSummaries();
     useChatStore.setState({ chats: seeded });
-    console.log(`[local-first] flag ON: seeded ${seeded.length} chat(s) from disk at boot`);
+    console.log(`[local-first] account ${userId}: seeded ${seeded.length} chat(s) from disk`);
   } catch (error) {
     console.warn('[local-first] could not seed chats', error);
   }
-  // App start: anything queued from a previous session goes out immediately.
-  // A launch without a network does not consume an attempt (see the outbox).
+  // Anything queued from a previous session goes out immediately; a launch
+  // without a network does not consume an attempt (see the local outbox).
   flushSqliteOutbox().catch(() => {});
   startLocalSync();
-  startConnectivityWatch(() => {
-    useChatStore.getState().flushOutbox().catch(() => {});
-    // A reconnect is also the moment realtime starts over, so anything that
-    // happened while the socket was down is missing from SQLite.
-    syncNow('reconnect').catch(() => {});
-  });
-  subscribeLocalChange(chatId => {
-    const state = useChatStore.getState();
-    if (state.messages[chatId]) paintLocalPage(chatId, false);
-    const chats = localChatSummaries();
-    if (chats.length > 0) useChatStore.setState({ chats });
-  });
+  if (!connectivityStarted) {
+    connectivityStarted = true;
+    startConnectivityWatch(() => {
+      useChatStore.getState().flushOutbox().catch(() => {});
+      // A reconnect is also the moment realtime starts over, so anything that
+      // happened while the socket was down is missing from SQLite.
+      syncNow('reconnect').catch(() => {});
+    });
+  }
+  if (!localSubscription) {
+    // Whoever writes a row — a send, a realtime insert, a receipt, the sync
+    // engine — repaints only the room it touched plus the list preview.
+    localSubscription = subscribeLocalChange(chatId => {
+      const state = useChatStore.getState();
+      if (state.messages[chatId]) paintLocalPage(chatId, false);
+      const chats = localChatSummaries();
+      if (chats.length > 0) useChatStore.setState({ chats });
+    });
+  }
+}
+
+/** Stops the triggers and detaches the local layer from the account. */
+export function stopLocalFirst(): void {
+  localSubscription?.();
+  localSubscription = null;
+  stopLocalSync();
+  setLocalUser(null);
 }

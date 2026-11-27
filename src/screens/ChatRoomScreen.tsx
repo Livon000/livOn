@@ -43,6 +43,7 @@ import {
   fontFamilyFor,
   glow,
   mix,
+  TYPOGRAPHY,
   useTheme,
   useThemeColors,
   useThemedStyles,
@@ -61,14 +62,17 @@ import {
   type MediaSource,
   type PickedMedia,
 } from '../media';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { mediaLabel } from '../messageText';
 import { recordingEndDecision } from '../voiceGesture';
+
+const MIC_ASKED_KEY = '@livon/micAsked';
 import {
   cancelRecording,
   deleteRecording,
-  ensureMicPermission,
   formatDuration,
   hasMicPermission,
+  requestMicPermission,
   onAudioEvent,
   startRecording,
   stopRecording,
@@ -938,8 +942,9 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     if (!supportsVoice) return;
     Keyboard.dismiss();
 
-    const granted = (await hasMicPermission()) || (await ensureMicPermission());
-    if (!granted) return;
+    // Permission is decided by onMicPress before this runs; never prompt from
+    // inside a held gesture.
+    if (!(await hasMicPermission())) return;
 
     try {
       await startRecording(voiceMaxMs);
@@ -956,16 +961,56 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     haptic('light');
   }, [voiceMaxMs]);
 
-  // Ask for the microphone while the composer is idle. Requesting it inside
-  // the press would put the system dialog in front of the gesture and the
-  // finger would lift before recording even started.
-  useEffect(() => {
-    if (!supportsVoice) return;
-    hasMicPermission().then(granted => {
-      if (!granted) ensureMicPermission();
-    });
-    // supportsVoice is a module constant (native recorder present or not).
+  // Microphone permission is requested at most once per install, and only when
+  // the user actually tries to record. A chat open must never raise a prompt.
+  const [micHint, setMicHint] = useState<string | null>(null);
+  const micAskedRef = useRef(false);
+  const micHintTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showMicHint = useCallback((message: string) => {
+    setMicHint(message);
+    if (micHintTimer.current) clearTimeout(micHintTimer.current);
+    micHintTimer.current = setTimeout(() => setMicHint(null), 5000);
   }, []);
+  useEffect(() => {
+    AsyncStorage.getItem(MIC_ASKED_KEY)
+      .then(value => {
+        micAskedRef.current = value === '1';
+      })
+      .catch(() => {});
+    return () => {
+      if (micHintTimer.current) clearTimeout(micHintTimer.current);
+    };
+  }, []);
+
+  /**
+   * The first mic press: explain the gesture, ask once, then record if allowed.
+   * A refusal is remembered, including Android's "Don't ask again", so the
+   * dialog never reappears — the hint points at Settings instead.
+   */
+  const onMicPress = useCallback(async () => {
+    if (!supportsVoice) return;
+    if (await hasMicPermission()) {
+      await beginRecording();
+      return;
+    }
+    if (micAskedRef.current) {
+      showMicHint('Microphone is off — allow it for livOn in Settings to send voice notes.');
+      return;
+    }
+    micAskedRef.current = true;
+    AsyncStorage.setItem(MIC_ASKED_KEY, '1').catch(() => {});
+    showMicHint('Hold to record, slide left to cancel — allow the microphone to send it.');
+    const result = await requestMicPermission();
+    if (result === 'granted') {
+      await beginRecording();
+      return;
+    }
+    showMicHint(
+      result === 'blocked'
+        ? 'Microphone is blocked — enable it for livOn in Settings.'
+        : 'Voice notes need the microphone.'
+    );
+  }, [beginRecording, showMicHint]);
 
   // Recorder ticks drive the timer and the level meter.
   useEffect(() => {
@@ -989,7 +1034,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
         onMoveShouldSetPanResponder: () => true,
         onPanResponderGrant: () => {
           fingerDown.current = true;
-          beginRecording();
+          onMicPress().catch(() => {});
         },
         onPanResponderMove: (_evt, gesture) => {
           const armed = gesture.dx < -cancelDragPx;
@@ -1011,7 +1056,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           finishRecording(false);
         },
       }),
-    [beginRecording, finishRecording, cancelDragPx]
+    [onMicPress, finishRecording, cancelDragPx]
   );
 
 
@@ -1463,6 +1508,11 @@ export default function ChatRoomScreen({ route, navigation }: any) {
 
         {/* Floating glass composer: the translucent bar fades out at its top
             edge so messages scroll underneath it instead of stopping above it. */}
+        {micHint ? (
+          <View style={styles.micHint} pointerEvents="none">
+            <Text style={styles.micHintText}>{micHint}</Text>
+          </View>
+        ) : null}
         <LinearGradient
           colors={gradients.glassBar}
           locations={[0, 0.55, 1]}
@@ -1566,7 +1616,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                 onAccessibilityAction={event => {
                   if (event.nativeEvent.actionName !== 'activate') return;
                   if (recording) void finishRecording(false);
-                  else void beginRecording();
+                  else void onMicPress();
                 }}>
                 {supportsVoice ? (
                   <MicIcon color={'#FFFFFF'} />
@@ -1784,6 +1834,17 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       marginTop: 4,
     },
     metaTime: { fontSize: 10.5, color: colors.subtext, opacity: 0.9 },
+    micHint: {
+      marginHorizontal: 16,
+      marginBottom: 8,
+      paddingVertical: 8,
+      paddingHorizontal: 12,
+      borderRadius: 12,
+      backgroundColor: colors.panelAlt,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    micHintText: { ...TYPOGRAPHY.caption, color: colors.text },
     tick: { fontSize: 11, color: colors.subtext },
     tickRead: { color: colors.accent },
     tickFailed: { color: colors.danger, opacity: 0.95 },

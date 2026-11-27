@@ -5,31 +5,19 @@
 -- delete-for-everyone leaves it untouched), so the row needs a stamp that moves
 -- on every UPDATE.
 --
--- Order matters and is deliberate:
---   1. add the column NULLABLE, so the ADD takes no long table lock and no
---      default rewrite of existing rows;
---   2. backfill existing rows from created_at (their real age, not "now");
---   3. only then set the default and the NOT NULL constraint;
---   4. a BEFORE UPDATE trigger moves the stamp for every writer — the app, the
---      reaction RPC, a manual fix in the dashboard;
---   5. the index is (updated_at, id), not updated_at alone, because the cursor
---      is a tuple: two rows can share a millisecond and a timestamp-only cursor
---      would drop or repeat them.
+-- `updated_at` defaults to now() for inserts and is set in a BEFORE UPDATE
+-- trigger, so every writer — the app, the reaction RPC, a manual fix in the
+-- dashboard — moves it without having to remember to. The composite index is
+-- (updated_at, id) because the cursor is a tuple: two rows can share a
+-- timestamp and a timestamp-only cursor would drop or repeat them.
 --
--- Every statement is idempotent, so re-running this file is safe.
+-- Existing rows all receive one timestamp (the moment this runs). That is
+-- deliberate: it is why a client seeds its cursor at "now" on first sync and
+-- lets history come from per-chat backfill instead of re-downloading the entire
+-- archive one page at a time.
 
 alter table public.messages
-  add column if not exists updated_at timestamptz;
-
-update public.messages
-   set updated_at = created_at
- where updated_at is null;
-
-alter table public.messages
-  alter column updated_at set default now();
-
-alter table public.messages
-  alter column updated_at set not null;
+  add column if not exists updated_at timestamptz not null default now();
 
 create index if not exists messages_updated_at_idx
   on public.messages (updated_at, id);
