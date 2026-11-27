@@ -917,13 +917,26 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set(state => ({ typing: { ...state.typing, [chatId]: isTyping } }));
   },
 
-  reset() {
+  reset(removeData: boolean = false) {
     set({ chats: [], messages: {}, typing: {}, loadedChats: {} });
     Object.values(persistTimers).forEach(t => t && clearTimeout(t));
     for (const key of Object.keys(persistTimers)) delete persistTimers[key];
     warmedChats.clear();
     clearOutbox();
     clearChatCache().catch(() => {});
+    if (removeData && localFirstEnabled()) {
+      // User chose "Sign out and remove data on this device": wipe this user's
+      // SQLite DB only if the outbox is empty (no pending or failed rows).
+      const pending = pendingMessages(50);
+      if (pending.length > 0) {
+        // Outbox not empty: keep the data so messages can be retried later.
+        console.warn('[local-first] cannot remove data: outbox has', pending.length, 'pending/failed rows');
+      } else {
+        // Outbox empty: wipe this account's data.
+        mirror(() => clearLocalData());
+        console.log('[local-first] removed account data on sign-out');
+      }
+    }
     // Sign-out clears the in-memory store only; the SQLite DB is preserved so the
     // next account can read its own file without leaking the previous account's data.
     // mirror(() => clearLocalData());

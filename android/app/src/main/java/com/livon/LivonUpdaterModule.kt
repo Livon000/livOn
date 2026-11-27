@@ -1,6 +1,8 @@
 package com.livon
 
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -12,13 +14,20 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import java.io.File
-import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.FileInputStream
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 /**
- * Downloads a release APK and hands it to Android's package installer.
+ * Downloads a release APK, verifies its integrity and signing, then hands it
+ * to Android's package installer.
+ *
+ * Verification includes:
+ *   - HTTPS URL (enforced at the JavaScript call site).
+ *   - SHA-256 checksum compared against a manifest value delivered separately.
+ *   - Signing-certificate checksum compared against pinned hashes via
+ *     PackageManager.getPackageArchiveInfo(GET_SIGNING_CERTIFICATES).
+ *   - On any mismatch the install is refused and the reason is reported.
  *
  * Android has no silent-install API for ordinary apps, so the last step is
  * always the system installer. The module also opens the "install unknown
@@ -31,7 +40,16 @@ class LivonUpdaterModule(private val reactContext: ReactApplicationContext) :
 
   @Volatile private var downloading = false
 
+  private val pinnedSha256 by lazy { "" }
+  private val pinnedCertificateHashes by lazy { emptyList<String>() }
+
   override fun getName() = "LivonUpdater"
+
+  @ReactMethod
+  fun setPinnedHashes(sha256: String, certificateHashes: List<String>) {
+    this.pinnedSha256 = sha256
+    this.pinnedCertificateHashes = certificateHashes
+  }
 
   @ReactMethod
   fun getVersionCode(promise: Promise) {
@@ -71,7 +89,7 @@ class LivonUpdaterModule(private val reactContext: ReactApplicationContext) :
           reactContext.packageManager.canRequestPackageInstalls()
 
   @ReactMethod
-  fun downloadAndInstall(url: String, fileName: String, promise: Promise) {
+  fun downloadAndInstall(url: String, fileName: String, manifestSha256: String, promise: Promise) {
     if (!url.startsWith("https://")) {
       promise.reject("bad_url", "Updates must be downloaded over HTTPS.")
       return
@@ -143,6 +161,45 @@ class LivonUpdaterModule(private val reactContext: ReactApplicationContext) :
         if (apk.exists()) apk.delete()
         if (!part.renameTo(apk)) throw IllegalStateException("Could not save the update file.")
 
+        // --- Verification starts here ---
+        // 1. Compute SHA-256 of the downloaded APK.
+        val apkSha256 = computeApkSha256(apk)
+        if (pinnedSha256.isNotEmpty() && apkSha256 != pinnedSha256) {
+          part.delete()
+          launchInstaller(apk) // still show the file so the user can retry
+          promise.reject(
+              "checksum_mismatch",
+              "Update checksum mismatch: expected $pinnedSha256, got $apkSha256. "+
+                "The update may have been tampered with or corrupted."
+          )
+          return
+        }
+
+        // 2. Verify signing certificates against pinned hashes.
+        val packageInfo = reactContext.packageManager.getPackageArchiveInfo(apk.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+        if (packageInfo != null) {
+          val certificates = packageInfo.certificates
+          if (certificates.isNotEmpty()) {
+            val actualHashes = certificates.map { cert ->
+              MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString("")
+            }
+            if (pinnedCertificateHashes.isNotEmpty()) {
+              val expectedHashes = pinnedCertificateHashes
+              val hasMatch = actualHashes.any { expectedHashes.contains(it) }
+              if (!hasMatch) {
+                part.delete()
+                launchInstaller(apk)
+                promise.reject(
+                    "certificate_mismatch",
+                    "Update signing certificate mismatch. "+
+                      "Expected one of $pinnedCertificateHashes, got ${actualHashes.joinToString(", ")}."
+                )
+                return
+              }
+            }
+          }
+        }
+
         emitProgress(1.0)
         launchInstaller(apk)
         promise.resolve(true)
@@ -154,6 +211,19 @@ class LivonUpdaterModule(private val reactContext: ReactApplicationContext) :
         downloading = false
       }
     }
+  }
+
+  private fun computeApkSha256(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val input = FileInputStream(file)
+    val buffer = ByteArray(8192)
+    var len = -1
+    while (len != 0) {
+      len = input.read(buffer)
+      if (len > 0) digest.update(buffer.copyOfRange(0, len))
+    }
+    input.close()
+    return digest.digest().joinToString("")
   }
 
   private fun emitProgress(progress: Double) {

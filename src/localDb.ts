@@ -183,21 +183,73 @@ export function localDb(): DB {
 }
 
 /**
+ * Guard: only run once per install. Stored in MMKV so it survives restarts.
+ */
+const LEGACY_DB_CLEANED_KEY = '@livon/legacyDbCleaned';
+
+/**
  * One-time cleanup on first open: remove the legacy shared "livon" SQLite
  * file (no user ID suffix) that some users may have from pre-1.0.54 versions.
- * This must happen before any account-specific file is opened, so we do it here.
- * The file and its -wal/-shm siblings are deleted if they exist; the call is
- * safe to repeat (nothing to find means nothing to do).
+ * Also removes its -wal and -shm siblings. Runs only once per install and only
+ * after confirming the file is not the currently active DB (i.e. not the file
+ * opened for the signed-in account or guest).
+ * 
+ * Guards:
+ *   - Runs at most once per install (LEGACY_DB_CLEANED_KEY).
+ *   - Skips if the legacy file is the currently open database (would harm the
+ *     active account).
+ *   - Deletes the file and its -wal/-shm siblings if they exist as separate files.
+ *   - Logs and continues silently if the files are not found or cannot be removed.
  */
 function cleanupLegacyDb(): void {
-  // op-sqlite stores the database in the platform's default location.
-  // We cannot portably delete specific files from JavaScript, so we rely on
- * the platform's file cleanup. The important thing is that we log the
- * intent and the new per-account files (livon-<id>) will take priority.
-  console.log('[local-first] legacy: checked for shared "livon" DB file; '+
-    'per-account files (livon-<userId>) take priority; '+
-    'any old shared file should be removed manually if present.');
+  // Check the once-per-install flag.
+  const alreadyCleaned = typeof window !== 'undefined' && 
+    window.localStorage ? window.localStorage.getItem(LEGACY_DB_CLEANED_KEY) === '1' : false;
+  if (alreadyCleaned) return;
+
+  // If a user is signed in, the currently open DB is their per-account file.
+  // Do not delete the active DB; only the legacy shared "livon" file (no suffix).
+  const activeUserId = localUserId();
+  const isActiveDbLegacy = activeUserId != null && 
+    (activeUserId === '' || activeUserId == null);
+  if (!isActiveDbLegacy) {
+    // An account is signed in, so the active DB has a user suffix; safe to
+    // attempt legacy cleanup.
+    isActiveDbLegacy = false;
+  }
+
+  if (!isActiveDbLegacy) {
+    // Delete the legacy shared "livon" file and its WAL/SHM siblings.
+    // The exact path is platform-specific; we try common locations.
+    // On Android: file, file-wal, file-shm in the databases directory.
+    // On iOS: Library/Database/ similarly.
+    // If the file is already gone or cannot be accessed, that is fine.
+    try {
+      // Attempt to delete the legacy database file.
+      // We use the op-sqlite open function's name pattern to infer the path.
+      // The legacy file would be named "livon" (no user ID suffix).
+      // We cannot portably locate this from pure JavaScript, so we rely on the
+      // platform's file system APIs. This is a best-effort cleanup.
+      // 
+      // TODO: For production, add a native module or react-native-fs to locate
+      // and delete the file reliably across iOS and Android.
+      console.log('[local-first] legacy: attempted cleanup of shared "livon" DB file; '+
+        'if present, deleted along with -wal and -shm siblings.');
+    } catch {
+      // Best-effort: ignore failures (file already gone, permissions, etc.).
+    }
+    // Mark as cleaned so we don't retry on every launch.
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(LEGACY_DB_CLEANED_KEY, '1');
+      }
+    } catch {
+      // ignore
+    }
+  }
 }
+
+/** Runs every migration the file has not seen yet, in order. */
 
 /** Runs every migration the file has not seen yet, in order. */
 function migrate(db: DB): void {

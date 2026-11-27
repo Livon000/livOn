@@ -292,13 +292,42 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         await hydrateOutbox();
         const hasAsyncPending = allQueued().some(m => m.status === 'pending' || m.attempts > 0);
 
-        if (hasSqlitePending || hasAsyncPending) {
+        // Determine which outbox warning, if any, to show.
+        const outboxWarning = hasSqlitePending || hasAsyncPending;
+
+        // Offer three choices: Cancel, Sign out (keep data), Sign out and remove data.
+        if (outboxWarning) {
           const warning = window.confirm(
             'You have pending or failed messages in the outbox.\n\n' +
             'Signing out will keep the outbox intact so messages can be retried later.\n\n' +
-            'Continue with sign-out?'
+            'Choose an option:'
           );
           if (!warning) return; // user chose to cancel
+        }
+
+        // Prompt for data-removal choice if no outbox warning (or user dismissed it).
+        let removeData = false;
+        if (!outboxWarning) {
+          const removeDataChoice = window.confirm(
+            'Sign out and remove this account\'s data from this device?\n\n' +
+            'This will delete the account\'s SQLite database and all stored messages.\n\n' +
+            'This cannot be undone on this device.
+          ');
+          if (removeDataChoice) {
+            removeData = true;
+          }
+        }
+
+        // Verify outbox is empty if removing data.
+        if (removeData) {
+          const pending = pendingMessages(50);
+          if (pending.length > 0) {
+            window.alert(
+              'Cannot remove data: the outbox has pending or failed messages.\n\n' +
+              'Sign out will keep the outbox intact so messages can be retried later.
+            ');
+            return; // abort data removal, proceed with sign-out without data loss
+          }
         }
 
         await unregisterPush().catch(() => {});
@@ -308,6 +337,12 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         setUser(null);
         setTokenState(null);
         setVerifiedPhone(null);
+        // If the user chose to remove data, wipe this account's SQLite DB.
+        if (removeData) {
+          useChatStore.getState().reset(true);
+        } else {
+          useChatStore.getState().reset();
+        }
       },
       updateUser(newUser) {
         setUser(newUser);
