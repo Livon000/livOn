@@ -124,7 +124,7 @@ describe('sending while offline', () => {
 
     await useChatStore.getState().flushOutbox();
 
-    expect(sendWithId).toHaveBeenCalledWith('c1', 'in a tunnel', 'new-1');
+    expect(sendWithId).toHaveBeenCalledWith('c1', 'in a tunnel', 'new-1', null);
     expect(outbox.allQueued()).toEqual([]);
     expect(ids()).toEqual(['new-1']);
     expect(bubble('new-1')?.pending).toBeFalsy();

@@ -1,9 +1,9 @@
 import { interpretLocally } from '../src/livai/local';
-import { MIDNIGHT_COLORS, PRESETS, ensureReadable, contrast, normalizeHex } from '../src/theme';
+import { LIGHT_COLORS, PRESETS, ensureReadable, contrast, normalizeHex } from '../src/theme';
 
 const current = {
-  preset: 'midnight' as const,
-  colors: MIDNIGHT_COLORS,
+  preset: 'light' as const,
+  colors: LIGHT_COLORS,
   chat: {
     bubbleRadius: 14,
     font: 'system' as const,
@@ -17,9 +17,9 @@ const current = {
 
 describe('Liv AI local interpreter', () => {
   it('switches to a named preset', () => {
-    const reply = interpretLocally('give me a cyberpunk theme', current);
-    expect(reply.patch.preset).toBe('cyberpunk');
-    expect(reply.reply).toMatch(/cyberpunk/i);
+    const reply = interpretLocally('give me a dark theme', current);
+    expect(reply.patch.preset).toBe('dark');
+    expect(reply.reply).toMatch(/dark/i);
   });
 
   it('scopes a colour to bubbles and rounds them', () => {
@@ -41,7 +41,7 @@ describe('Liv AI local interpreter', () => {
 
   it('resets to the shipped look', () => {
     const reply = interpretLocally('reset everything', current);
-    expect(reply.patch.preset).toBe('midnight');
+    expect(reply.patch.preset).toBe('light');
     expect(reply.patch.chat?.bubbleRadius).toBe(14);
   });
 
@@ -168,21 +168,25 @@ describe('theme guard rails', () => {
   });
 
   it('fixes text that disappears into the background', () => {
-    const fixed = ensureReadable({ ...MIDNIGHT_COLORS, text: '#05070D' });
+    const fixed = ensureReadable({ ...LIGHT_COLORS, text: '#FFFFFF' });
     expect(contrast(fixed.text, fixed.bg)).toBeGreaterThan(4);
   });
 
   it('keeps the shipped palette untouched', () => {
-    const fixed = ensureReadable(MIDNIGHT_COLORS);
-    expect(fixed.text).toBe(MIDNIGHT_COLORS.text);
-    expect(fixed.subtext).toBe(MIDNIGHT_COLORS.subtext);
-    expect(fixed.accent).toBe(MIDNIGHT_COLORS.accent);
+    const fixed = ensureReadable(LIGHT_COLORS);
+    expect(fixed.text).toBe(LIGHT_COLORS.text);
+    expect(fixed.subtext).toBe(LIGHT_COLORS.subtext);
+    expect(fixed.accent).toBe(LIGHT_COLORS.accent);
   });
 
-  it('keeps light presets readable too', () => {
-    const light = PRESETS.daylight.colors;
+  it('keeps both presets readable', () => {
+    const light = PRESETS.light.colors;
     expect(contrast(light.text, light.bg)).toBeGreaterThan(7);
     expect(contrast(light.text, light.outgoing)).toBeGreaterThan(4);
+
+    const dark = PRESETS.dark.colors;
+    expect(contrast(dark.text, dark.bg)).toBeGreaterThan(7);
+    expect(contrast(dark.text, dark.outgoing)).toBeGreaterThan(4);
   });
 });
 
@@ -193,8 +197,8 @@ describe('theme undo', () => {
     expect(useThemeStore.getState().previous).toBeNull();
     expect(useThemeStore.getState().undo()).toBe(false);
 
-    useThemeStore.getState().patch({ preset: 'cyberpunk' });
-    expect(useThemeStore.getState().presetId).toBe('cyberpunk');
+    useThemeStore.getState().patch({ preset: 'dark' });
+    expect(useThemeStore.getState().presetId).toBe('dark');
 
     useThemeStore.getState().patch({ chat: { bubbleRadius: 4 } });
     expect(useThemeStore.getState().theme.chat.bubbleRadius).toBe(4);
@@ -202,7 +206,7 @@ describe('theme undo', () => {
     // One step back: radius, not the preset.
     expect(useThemeStore.getState().undo()).toBe(true);
     expect(useThemeStore.getState().theme.chat.bubbleRadius).not.toBe(4);
-    expect(useThemeStore.getState().presetId).toBe('cyberpunk');
+    expect(useThemeStore.getState().presetId).toBe('dark');
 
     // The slot is spent.
     expect(useThemeStore.getState().previous).toBeNull();
