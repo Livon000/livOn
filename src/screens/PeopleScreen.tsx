@@ -1,20 +1,18 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import {
-  FlatList,
-  StyleSheet,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { FlatList, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
 import { api, type User } from '../api';
 import { useChatStore } from '../chatStore';
 import { subscribeToPresence, type PresenceState } from '../socket';
-import { Avatar } from '../ui';
+import { Avatar, SearchIcon } from '../ui';
 import { AvatarSilhouette } from '../call/AvatarSilhouette';
-import { useThemeColors, useThemedStyles, type ResolvedTheme } from '../theme';
+import {
+  TYPOGRAPHY,
+  useThemeColors,
+  useThemedStyles,
+  type ResolvedTheme,
+} from '../theme';
 
 export default function PeopleScreen({ navigation }: any) {
   const colors = useThemeColors();
@@ -65,14 +63,16 @@ export default function PeopleScreen({ navigation }: any) {
       <TouchableOpacity style={styles.row} onPress={() => openChat(item)} activeOpacity={0.7}>
         <Avatar user={item} size={48} />
         <View style={styles.rowBody}>
-          <Text style={styles.name}>{item.name?.trim() || item.email || 'Unnamed'}</Text>
+          <Text style={styles.name} numberOfLines={1}>
+            {item.name?.trim() || item.email || 'Unnamed'}
+          </Text>
           <Text style={styles.about} numberOfLines={1}>
             {item.about || item.email || item.phone}
           </Text>
         </View>
         {ready ? (
           <View style={styles.readyWrap}>
-            <AvatarSilhouette seed={item.id} size={22} showRing={false} />
+            <AvatarSilhouette seed={item.id} size={20} showRing={false} />
             <Text style={styles.readyLabel}>READY</Text>
           </View>
         ) : null}
@@ -83,27 +83,34 @@ export default function PeopleScreen({ navigation }: any) {
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>People</Text>
+        <Text style={styles.greeting}>Everyone on livOn</Text>
+        <Text style={styles.title}>People</Text>
       </View>
+
       <View style={styles.searchWrap}>
+        <SearchIcon color={colors.subtext} size={17} />
         <TextInput
           style={styles.search}
           value={q}
           onChangeText={setQ}
           placeholder="Search name, phone or email"
           placeholderTextColor={colors.subtext}
+          autoCapitalize="none"
         />
       </View>
+
       {error ? (
         <View style={styles.errorWrap}>
           <Text style={styles.errorText}>{error}</Text>
         </View>
       ) : null}
+
       <FlatList
         data={users}
         keyExtractor={u => u.id}
         renderItem={renderItem}
         ItemSeparatorComponent={() => <View style={styles.sep} />}
+        contentContainerStyle={styles.list}
         ListEmptyComponent={
           <View style={styles.empty}>
             <Text style={styles.emptyTitle}>No one here yet</Text>
@@ -112,7 +119,6 @@ export default function PeopleScreen({ navigation }: any) {
             </Text>
           </View>
         }
-        contentContainerStyle={users.length === 0 && { flex: 1 }}
       />
     </SafeAreaView>
   );
@@ -121,43 +127,50 @@ export default function PeopleScreen({ navigation }: any) {
 const makeStyles = ({ colors }: ResolvedTheme) =>
   StyleSheet.create({
     safe: { flex: 1, backgroundColor: colors.bg },
-    header: {
-      backgroundColor: colors.header,
-      paddingHorizontal: 18,
-      paddingVertical: 14,
-      borderBottomWidth: 1,
-      borderBottomColor: colors.borderGlow,
-    },
-    headerTitle: { color: colors.accent, fontSize: 22, fontWeight: '800', letterSpacing: 3, textShadowColor: colors.accent, textShadowRadius: 12 },
-    searchWrap: { padding: 10, backgroundColor: colors.bg },
-    search: {
-      backgroundColor: colors.panel,
+    header: { paddingHorizontal: 20, paddingTop: 6 },
+    greeting: { ...TYPOGRAPHY.greeting, color: colors.subtext },
+    title: { ...TYPOGRAPHY.display, color: colors.text, marginTop: 2 },
+    searchWrap: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 9,
+      marginHorizontal: 20,
+      marginTop: 16,
+      paddingHorizontal: 16,
+      minHeight: 48,
+      borderRadius: 24,
       borderWidth: 1,
-      borderColor: colors.borderGlow,
-      borderRadius: 10,
-      paddingHorizontal: 14,
-      paddingVertical: 10,
-      fontSize: 15,
-      color: colors.text,
+      borderColor: colors.border,
+      backgroundColor: colors.panel,
     },
-    row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 11 },
-    errorWrap: { paddingHorizontal: 16, paddingBottom: 8 },
-    errorText: { color: colors.danger, fontSize: 13, lineHeight: 18 },
+    search: { ...TYPOGRAPHY.body, flex: 1, color: colors.text, paddingVertical: 10 },
+    list: { paddingTop: 12, paddingBottom: 120 },
+    errorWrap: { paddingHorizontal: 20, paddingTop: 10 },
+    errorText: { ...TYPOGRAPHY.caption, color: colors.danger },
+    row: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: 20,
+      paddingVertical: 12,
+    },
     rowBody: { flex: 1, marginLeft: 14 },
     readyWrap: { alignItems: 'center', marginLeft: 10 },
     readyLabel: {
-      color: colors.accent,
+      ...TYPOGRAPHY.label,
       fontSize: 9,
-      fontWeight: '700',
       letterSpacing: 1,
+      color: colors.success,
       marginTop: 3,
-      textShadowColor: colors.accent,
-      textShadowRadius: 6,
     },
-    name: { fontSize: 16, fontWeight: '600', color: colors.text },
-    about: { fontSize: 13, color: colors.subtext, marginTop: 2 },
-    sep: { height: 1, backgroundColor: colors.border, marginLeft: 78 },
-    empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32 },
-    emptyTitle: { fontSize: 18, fontWeight: '700', color: colors.accent, letterSpacing: 1 },
-    emptyText: { fontSize: 14, color: colors.subtext, marginTop: 8, textAlign: 'center', lineHeight: 20 },
+    name: { ...TYPOGRAPHY.rowTitle, color: colors.text },
+    about: { ...TYPOGRAPHY.caption, color: colors.subtext, marginTop: 2 },
+    sep: { height: 1, backgroundColor: colors.border, marginLeft: 82 },
+    empty: { alignItems: 'center', paddingHorizontal: 32, paddingTop: 60 },
+    emptyTitle: { ...TYPOGRAPHY.heading, color: colors.text },
+    emptyText: {
+      ...TYPOGRAPHY.caption,
+      color: colors.subtext,
+      marginTop: 8,
+      textAlign: 'center',
+    },
   });

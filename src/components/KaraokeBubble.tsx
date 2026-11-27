@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { signedMediaUrl, voiceUrl, type Message } from '../api';
-import { onAudioEvent, playAudio, stopAudio, supportsVoice } from '../audio';
+import { onAudioEvent, playAudio, seekAudio, stopAudio, supportsVoice } from '../audio';
 import { haptic } from '../haptics';
 import { registerKaraokeStopper, stopOtherKaraoke } from '../karaokePlayback';
-import { previewAudioUrl, stopPreview } from '../media';
+import { previewAudioSeek, previewAudioUrl, stopPreview } from '../media';
 import { glow, useThemeColors, useThemedStyles, type ResolvedTheme } from '../theme';
 import { NeonSpectrum, envelopeFromWaveform } from './NeonSpectrum';
+import { clamp01, registerScrubber } from '../scrubBus';
 import SyncedLyrics from './SyncedLyrics';
 import KaraokeVideoBubble from './KaraokeVideoBubble';
 
@@ -38,6 +39,17 @@ export function KaraokeBubble({ message, mine: _mine, onRetry }: Props) {
 
   const owns = useRef(false);
   const vocalTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Set between finger-down and release, so progress events don't fight the drag. */
+  const scrubbing = useRef(false);
+  /** The bars themselves, so a drag anywhere on the card maps to the wave. */
+  const trackRef = useRef<React.ComponentRef<typeof View> | null>(null);
+  /** Width of the bars; the drag distance is scaled against it. */
+  const trackWidth = useRef(160);
+  /** Where the finger went down, and the play head's fraction at that moment. */
+  const dragStart = useRef({ pageX: 0, ratio: 0 });
+  /** Latest position, for the gesture handlers (which live outside this render). */
+  const positionRef = useRef(0);
+  positionRef.current = position;
 
   const pending = !!message.pending;
   const failed = !!message.failed;
@@ -76,7 +88,7 @@ export function KaraokeBubble({ message, mine: _mine, onRetry }: Props) {
     if (!supportsVoice) return;
     const offs = [
       onAudioEvent('onPlaybackProgress', p => {
-        if (owns.current) setPosition(p.positionMs);
+        if (owns.current && !scrubbing.current) setPosition(p.positionMs);
       }),
       onAudioEvent('onPlaybackEnd', () => {
         if (!owns.current) return;
@@ -109,6 +121,61 @@ export function KaraokeBubble({ message, mine: _mine, onRetry }: Props) {
     [stopAll]
   );
 
+  const totalMs = message.audioDurationMs ?? 0;
+
+  /**
+   * Starts the duet at `ratio` of the vocal's length. `startAt(0)` is a plain
+   * play; any other value starts the backing past the intro and drops the
+   * vocal in at the picked point, so scrubbing into a karaoke take works even
+   * before it has ever played.
+   */
+  const startAt = useCallback(
+    async (ratio: number) => {
+      if (!meta) return;
+      setBusy(true);
+      try {
+        // Silence any other karaoke bubble before this one starts.
+        stopOtherKaraoke(stopMe);
+        await stopAudio();
+        stopPreview();
+        const vocalSource =
+          message.localUri ?? (message.audioPath ? await voiceUrl(message.audioPath) : null);
+        if (!vocalSource || !backingUrl) throw new Error('missing audio');
+
+        const total = message.audioDurationMs ?? 0;
+        const vocalMs = total > 0 ? Math.round(ratio * total) : 0;
+        const entry = Math.max(0, meta.startMs + meta.offsetMs);
+
+        owns.current = true;
+        setPosition(vocalMs);
+        // Backing first, from the picked point when scrubbing.
+        previewAudioUrl(backingUrl, entry + vocalMs);
+        if (vocalMs > 0) {
+          // Past the intro gap: the vocal joins immediately at its own offset.
+          await playAudio(vocalSource);
+          await seekAudio(vocalMs);
+        } else {
+          vocalTimer.current = setTimeout(() => {
+            if (!owns.current) return;
+            playAudio(vocalSource).catch(() => {
+              owns.current = false;
+              stopAll();
+              setPlayError(true);
+            });
+          }, entry);
+        }
+        setPlaying(true);
+      } catch {
+        owns.current = false;
+        stopAll();
+        setPlayError(true);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [backingUrl, message.audioDurationMs, message.audioPath, message.localUri, meta, stopAll, stopMe]
+  );
+
   const toggle = useCallback(async () => {
     if (!meta || pending || failed) return;
     haptic('light');
@@ -120,40 +187,62 @@ export function KaraokeBubble({ message, mine: _mine, onRetry }: Props) {
       return;
     }
 
-    setBusy(true);
-    try {
-      // Silence any other karaoke bubble before this one starts.
-      stopOtherKaraoke(stopMe);
-      await stopAudio();
-      stopPreview();
-      const vocalSource =
-        message.localUri ?? (message.audioPath ? await voiceUrl(message.audioPath) : null);
-      if (!vocalSource || !backingUrl) throw new Error('missing audio');
+    await startAt(0);
+  }, [failed, meta, pending, startAt, stopAll]);
 
-      owns.current = true;
-      setPosition(0);
-      // Backing first, then the vocal at the same point it entered the take.
-      previewAudioUrl(backingUrl);
-      const delay = Math.max(0, meta.startMs + meta.offsetMs);
-      vocalTimer.current = setTimeout(() => {
-        if (!owns.current) return;
-        playAudio(vocalSource).catch(() => {
-          owns.current = false;
-          stopAll();
-          setPlayError(true);
-        });
-      }, delay);
-      setPlaying(true);
-    } catch {
-      owns.current = false;
-      stopAll();
-      setPlayError(true);
-    } finally {
-      setBusy(false);
-    }
-  }, [backingUrl, failed, message.audioPath, message.localUri, meta, pending, stopAll, stopMe]);
+  const scrubTo = useCallback(
+    (ratio: number) => {
+      scrubbing.current = true;
+      if (totalMs > 0) setPosition(ratio * totalMs);
+    },
+    [totalMs]
+  );
+
+  const finishScrub = useCallback(
+    async (ratio: number) => {
+      scrubbing.current = false;
+      if (!meta || totalMs <= 0 || pending || failed) return;
+      const vocalMs = Math.round(ratio * totalMs);
+      setPosition(vocalMs);
+      if (owns.current) {
+        // Move both halves together: the backing carries the intro offset.
+        const entry = Math.max(0, meta.startMs + meta.offsetMs);
+        previewAudioSeek(entry + vocalMs);
+        await seekAudio(vocalMs);
+        return;
+      }
+      await startAt(ratio);
+    },
+    [failed, meta, pending, startAt, totalMs]
+  );
 
   // The same colorful bars a Neural Drop uses, fed by the vocal's envelope.
+  // The row drives this waveform (see scrubBus): its PanResponder is the only
+  // gesture handler the card's Pressable cannot swallow.
+  useEffect(() => {
+    if (pending || failed || totalMs <= 0) return;
+    const ratioAfter = (pageX: number) => {
+      const travel = (pageX - dragStart.current.pageX) / Math.max(1, trackWidth.current);
+      return clamp01(dragStart.current.ratio + travel);
+    };
+    return registerScrubber(message.id, {
+      begin: pageX => {
+        dragStart.current = {
+          pageX,
+          ratio: totalMs > 0 ? positionRef.current / totalMs : 0,
+        };
+      },
+      scrub: pageX => scrubTo(ratioAfter(pageX)),
+      end: pageX => {
+        finishScrub(ratioAfter(pageX)).catch(() => {});
+      },
+      tap: () => {
+        if (failed && onRetry) onRetry(message);
+        else toggle().catch(() => {});
+      },
+    });
+  }, [failed, finishScrub, message, onRetry, pending, scrubTo, toggle, totalMs]);
+
   const envelope = useMemo(
     () => envelopeFromWaveform(message.waveform, message.id),
     [message.id, message.waveform]
@@ -165,9 +254,8 @@ export function KaraokeBubble({ message, mine: _mine, onRetry }: Props) {
   if (meta.videoId) return <KaraokeVideoBubble message={message} onRetry={onRetry} />;
 
   const lyricMs = meta.startMs + meta.offsetMs + position;
-  const waveProgress = playing
-    ? Math.min(1, position / Math.max(1, message.audioDurationMs ?? 0))
-    : 0;
+  // Follows the finger while scrubbing, not just the audio.
+  const waveProgress = Math.min(1, position / Math.max(1, totalMs));
   const caption = pending
     ? 'UPLINK…'
     : failed
@@ -177,14 +265,10 @@ export function KaraokeBubble({ message, mine: _mine, onRetry }: Props) {
     : 'KARAOKE';
 
   return (
-    <TouchableOpacity
-      activeOpacity={0.85}
-      onPress={() => {
-        if (failed && onRetry) onRetry(message);
-        else toggle();
-      }}
-      accessibilityLabel={playing ? 'Stop karaoke' : 'Play karaoke'}>
-      <View style={styles.card}>
+    // No TouchableOpacity here: it wins the touch and refuses to hand a drag to
+    // the row, which is what scrubbing needs. The card is tapped through the
+    // row's Pressable (see scrubBus `tap`), and a failed upload retries there.
+    <View style={styles.card}>
         {/* Same compact row as a Neural Drop: button, spectrum, caption. */}
         <View style={styles.row}>
           <View style={[styles.play, playing && styles.playOn]}>
@@ -198,7 +282,14 @@ export function KaraokeBubble({ message, mine: _mine, onRetry }: Props) {
           </View>
 
           <View style={styles.body}>
-            <NeonSpectrum values={envelope} progress={waveProgress} playing={playing} />
+            <View
+              ref={trackRef}
+              style={styles.scrubArea}
+              onLayout={e => {
+                trackWidth.current = e.nativeEvent.layout.width || trackWidth.current;
+              }}>
+              <NeonSpectrum values={envelope} progress={waveProgress} playing={playing} />
+            </View>
             <View style={styles.footer}>
               <Text
                 style={[
@@ -223,8 +314,7 @@ export function KaraokeBubble({ message, mine: _mine, onRetry }: Props) {
             <SyncedLyrics lrc={meta.lrc} positionMs={lyricMs} rows={3} />
           </View>
         ) : null}
-      </View>
-    </TouchableOpacity>
+    </View>
   );
 }
 
@@ -237,6 +327,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
   StyleSheet.create({
     card: { width: 210, paddingVertical: 2 },
     row: { flexDirection: 'row', alignItems: 'center' },
+    scrubArea: { alignSelf: 'stretch' },
     body: { flex: 1 },
     play: {
       width: 38,

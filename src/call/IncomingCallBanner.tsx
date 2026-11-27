@@ -21,7 +21,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { brand, initials, useThemeColors, useThemedStyles, type ResolvedTheme } from '../theme';
+import { CALL_COLORS, initials, TYPOGRAPHY, useThemedStyles, withAlpha, type ResolvedTheme } from '../theme';
 import { useCallStore } from './callStore';
 import { acceptIncoming, declineIncoming, declineWithMessage } from './callSignaling';
 import { getRingerMode } from '../notifications';
@@ -101,7 +101,7 @@ export default function IncomingCallBanner({ onOpen }: { onOpen: () => void }) {
   const translateY = slide.interpolate({ inputRange: [0, 1], outputRange: [-110, 0] });
 
   const avatarStyle = useMemo(
-    () => ({ borderColor: brand.cyan, shadowColor: brand.cyan }),
+    () => ({ borderColor: withAlpha(CALL_COLORS.accent, 0.55), shadowColor: CALL_COLORS.accent }),
     []
   );
 
@@ -114,7 +114,7 @@ export default function IncomingCallBanner({ onOpen }: { onOpen: () => void }) {
       <Pressable
         onPress={onOpen}
         style={styles.banner}
-        android_ripple={{ color: 'rgba(0, 243, 255, 0.08)' }}>
+        android_ripple={{ color: withAlpha(CALL_COLORS.accent, 0.08) }}>
         <View style={styles.avatarWrap}>
           <Animated.View
             style={[
@@ -178,13 +178,13 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
     banner: {
       flexDirection: 'row',
       alignItems: 'center',
-      backgroundColor: 'rgba(5, 10, 20, 0.97)',
+      backgroundColor: CALL_COLORS.panel,
       borderWidth: 1.5,
-      borderColor: brand.cyan,
+      borderColor: withAlpha(CALL_COLORS.accent, 0.55),
       borderRadius: 12,
       paddingVertical: 10,
       paddingHorizontal: 12,
-      shadowColor: brand.cyan,
+      shadowColor: CALL_COLORS.accent,
       shadowOpacity: 0.35,
       shadowRadius: 18,
       shadowOffset: { width: 0, height: 6 },
@@ -197,13 +197,13 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       height: 52,
       borderRadius: 26,
       borderWidth: 1.5,
-      borderColor: brand.cyan,
+      borderColor: withAlpha(CALL_COLORS.accent, 0.55),
     },
     avatar: {
       width: 46,
       height: 46,
       borderRadius: 23,
-      backgroundColor: brand.panel,
+      backgroundColor: colors.incoming,
       borderWidth: 1.5,
       alignItems: 'center',
       justifyContent: 'center',
@@ -212,11 +212,11 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       shadowOffset: { width: 0, height: 0 },
       elevation: 8,
     },
-    avatarText: { color: colors.text, fontSize: 17, fontWeight: '700' },
+    avatarText: { color: CALL_COLORS.text, fontSize: 17, fontWeight: '700' },
     copy: { flex: 1, marginLeft: 12 },
-    label: { color: brand.cyan, fontSize: 9, fontWeight: '800', letterSpacing: 1.4 },
-    name: { color: colors.text, fontSize: 16, fontWeight: '700', marginTop: 2 },
-    subtitle: { color: colors.subtext, fontSize: 11, marginTop: 1, letterSpacing: 0.3 },
+    label: { ...TYPOGRAPHY.label, color: CALL_COLORS.accent, fontSize: 9, letterSpacing: 1.4 },
+    name: { ...TYPOGRAPHY.rowTitle, color: CALL_COLORS.text, marginTop: 2 },
+    subtitle: { ...TYPOGRAPHY.caption, fontSize: 11.5, color: CALL_COLORS.subtext, marginTop: 1 },
     actions: { flexDirection: 'row', alignItems: 'center', gap: 6, marginLeft: 6 },
     decline: {
       height: 38,
@@ -225,10 +225,10 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       alignItems: 'center',
       justifyContent: 'center',
       borderWidth: 1.2,
-      borderColor: 'rgba(255, 42, 85, 0.85)',
-      backgroundColor: 'rgba(255, 42, 85, 0.14)',
+      borderColor: withAlpha(CALL_COLORS.danger, 0.7),
+      backgroundColor: withAlpha(CALL_COLORS.danger, 0.14),
     },
-    declineText: { color: '#FF2A55', fontSize: 10, fontWeight: '800', letterSpacing: 0.8 },
+    declineText: { ...TYPOGRAPHY.label, color: CALL_COLORS.danger, fontSize: 10, letterSpacing: 0.8 },
     messageBtn: {
       height: 38,
       paddingHorizontal: 9,
@@ -236,10 +236,10 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       alignItems: 'center',
       justifyContent: 'center',
       borderWidth: 1.2,
-      borderColor: 'rgba(0, 229, 255, 0.55)',
-      backgroundColor: 'rgba(0, 229, 255, 0.08)',
+      borderColor: withAlpha(CALL_COLORS.accent, 0.55),
+      backgroundColor: withAlpha(CALL_COLORS.accent, 0.10),
     },
-    messageText: { color: brand.cyan, fontSize: 10, fontWeight: '800', letterSpacing: 0.8 },
+    messageText: { ...TYPOGRAPHY.label, color: CALL_COLORS.accent, fontSize: 10, letterSpacing: 0.8 },
     answer: {
       height: 38,
       paddingHorizontal: 12,
@@ -247,8 +247,8 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       alignItems: 'center',
       justifyContent: 'center',
       borderWidth: 1.2,
-      borderColor: brand.mint,
-      backgroundColor: 'rgba(0, 255, 163, 0.14)',
+      borderColor: withAlpha(CALL_COLORS.success, 0.7),
+      backgroundColor: withAlpha(CALL_COLORS.success, 0.16),
     },
-    answerText: { color: brand.mint, fontSize: 10, fontWeight: '900', letterSpacing: 0.8 },
+    answerText: { ...TYPOGRAPHY.label, color: CALL_COLORS.success, fontSize: 10, letterSpacing: 0.8 },
   });

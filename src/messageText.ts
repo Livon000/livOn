@@ -9,16 +9,16 @@ export function messagePreview(m: {
   deleted?: boolean;
 }): string {
   if (m.deleted) {
-    return m.kind === 'voice' ? '🧠 Neural Drop deleted' : 'This message was deleted';
+    return m.kind === 'voice' ? 'Neural Drop deleted' : 'This message was deleted';
   }
   if (m.kind === 'voice') {
     const karaoke = decodeKaraokeText(m.text);
     // Karaoke is described by its type alone — the song name never leaks here.
-    if (karaoke) return '🎤 Karaoke';
-    return '🧠 Neural Drop';
+    if (karaoke) return 'Karaoke';
+    return 'Neural Drop';
   }
   if (m.kind === 'image' || m.kind === 'video') {
-    const base = m.kind === 'image' ? '📷 Photo' : '🎬 Video';
+    const base = m.kind === 'image' ? 'Photo' : 'Video';
     if (m.viewLimit === 1) return `${base} · view once`;
     if (m.viewLimit === 2) return `${base} · view twice`;
     return base;

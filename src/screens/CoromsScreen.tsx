@@ -23,7 +23,7 @@ import { useChatStore } from '../chatStore';
 import { CoromAvatar } from '../components/CoromAvatar';
 import { messagePreview } from '../messageText';
 import { haptic } from '../haptics';
-import { formatListTime, glow, useThemeColors, useThemedStyles, type ResolvedTheme, useTheme } from '../theme';
+import { formatListTime, glow, TYPOGRAPHY, useThemeColors, useThemedStyles, withAlpha, type ResolvedTheme, useTheme } from '../theme';
 import { parseInviteToken, scanQr, supportsQr } from '../qr';
 
 export default function CoromsScreen({ navigation }: any) {
@@ -346,7 +346,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       flexDirection: 'row',
       alignItems: 'center',
       borderBottomWidth: 1,
-      borderBottomColor: 'rgba(0, 229, 255, 0.32)',
+      borderBottomColor: colors.border,
       ...glow(colors.glow, 14, 0.28),
     },
     back: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center' },
@@ -357,10 +357,10 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       fontSize: 19,
       fontWeight: '800',
       letterSpacing: 2.4,
-      textShadowColor: colors.accent,
+      textShadowColor: colors.glowInk,
       textShadowRadius: 12,
     },
-    headerSub: { color: colors.subtext, fontSize: 10.5, letterSpacing: 0.5, marginTop: 2 },
+    headerSub: { ...TYPOGRAPHY.caption, color: colors.subtext, fontSize: 10.5, marginTop: 2 },
     addBtn: {
       width: 38,
       height: 38,
@@ -368,8 +368,8 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       alignItems: 'center',
       justifyContent: 'center',
       borderWidth: 1,
-      borderColor: 'rgba(0, 229, 255, 0.45)',
-      backgroundColor: 'rgba(0, 229, 255, 0.08)',
+      borderColor: withAlpha(colors.accent, 0.45),
+      backgroundColor: withAlpha(colors.accent, 0.10),
     },
     addGlyph: { color: colors.accent, fontSize: 20, fontWeight: '700', marginTop: -1 },
 
@@ -381,8 +381,8 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       flexDirection: 'row',
       alignItems: 'center',
       borderWidth: 1,
-      borderColor: 'rgba(0, 229, 255, 0.28)',
-      backgroundColor: 'rgba(0, 229, 255, 0.05)',
+      borderColor: colors.border,
+      backgroundColor: withAlpha(colors.accent, 0.06),
     },
     joinGlyphWrap: {
       width: 38,
@@ -391,12 +391,12 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       alignItems: 'center',
       justifyContent: 'center',
       borderWidth: 1,
-      borderColor: 'rgba(0, 229, 255, 0.35)',
+      borderColor: withAlpha(colors.accent, 0.35),
     },
     joinGlyph: { color: colors.accent, fontSize: 18 },
     joinBody: { flex: 1, marginLeft: 12 },
-    joinTitle: { color: colors.accent, fontSize: 12, fontWeight: '800', letterSpacing: 1.6 },
-    joinSub: { color: colors.subtext, fontSize: 11.5, marginTop: 2, lineHeight: 15 },
+    joinTitle: { ...TYPOGRAPHY.label, color: colors.accent, fontSize: 12, letterSpacing: 1.6 },
+    joinSub: { ...TYPOGRAPHY.caption, color: colors.subtext, marginTop: 2 },
     joinArrow: { color: colors.accent, fontSize: 24, marginLeft: 6 },
 
     row: {
@@ -407,7 +407,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
     },
     rowBody: { flex: 1, marginLeft: 14, justifyContent: 'center' },
     rowTop: { flexDirection: 'row', alignItems: 'center' },
-    rowTitle: { flex: 1, fontSize: 17, fontWeight: '600', color: colors.text, letterSpacing: 0.3 },
+    rowTitle: { ...TYPOGRAPHY.rowTitle, flex: 1, color: colors.text },
     time: { fontSize: 12, color: colors.subtext, marginLeft: 8 },
     timeUnread: { color: colors.accent, fontWeight: '700' },
     qrPill: {
@@ -416,8 +416,8 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       paddingVertical: 3,
       borderRadius: 8,
       borderWidth: 1,
-      borderColor: 'rgba(0, 229, 255, 0.4)',
-      backgroundColor: 'rgba(0, 229, 255, 0.08)',
+      borderColor: withAlpha(colors.accent, 0.4),
+      backgroundColor: withAlpha(colors.accent, 0.10),
     },
     qrPillPressed: { opacity: 0.6 },
     qrPillText: { color: colors.accent, fontSize: 10, fontWeight: '800', letterSpacing: 1 },
@@ -462,8 +462,8 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       paddingVertical: 12,
       borderRadius: 14,
       borderWidth: 1,
-      borderColor: 'rgba(0, 229, 255, 0.45)',
-      backgroundColor: 'rgba(0, 229, 255, 0.08)',
+      borderColor: withAlpha(colors.accent, 0.45),
+      backgroundColor: withAlpha(colors.accent, 0.10),
     },
     emptyBtnText: { color: colors.accent, fontSize: 12, fontWeight: '800', letterSpacing: 1.6 },
 
@@ -478,7 +478,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       flexDirection: 'row',
       alignItems: 'center',
     },
-    errorText: { flex: 1, color: '#ff9db0', fontSize: 12.5 },
+    errorText: { flex: 1, color: colors.danger, fontSize: 12.5 },
     retryBtn: { marginLeft: 10, paddingHorizontal: 10, paddingVertical: 6 },
     retryText: { color: colors.accent, fontSize: 11, fontWeight: '800', letterSpacing: 1 },
 
@@ -502,7 +502,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       marginTop: 16,
       borderRadius: 14,
       borderWidth: 1,
-      borderColor: 'rgba(0, 229, 255, 0.35)',
+      borderColor: withAlpha(colors.accent, 0.35),
       backgroundColor: 'rgba(2, 6, 12, 0.7)',
       color: colors.text,
       fontSize: 17,

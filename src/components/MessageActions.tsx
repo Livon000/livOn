@@ -10,6 +10,8 @@ import LinearGradient from 'react-native-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { glow, useThemedStyles, type ResolvedTheme, useTheme } from '../theme';
 
+const REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+
 type Props = {
   visible: boolean;
   /** Trimmed snippet of the bubble being acted on. */
@@ -21,14 +23,23 @@ type Props = {
   mine: boolean;
   /** Already a tombstone: only "delete for me" makes sense. */
   deleted: boolean;
-  /** Message is from another user — only then can it be forwarded */
+  /** The message can be copied into another chat. */
   canForward: boolean;
-  /** ID of the message to forward (when canForward is true) */
-  messageId?: string;
   onClose: () => void;
+  /** Quick reactions, WhatsApp style. */
+  onReact?: (emoji: string) => void;
+  /** The emoji this account already put on the message, if any. */
+  myReaction?: string | null;
+  /** Takes that reaction back off. */
+  onRemoveReaction?: () => void;
+  /** Quote this message in the composer. Omitted for tombstones. */
+  onReply?: () => void;
+  /** Rewrite this message's text in the composer (own text messages only). */
+  onEdit?: () => void;
   onDeleteForMe: () => void;
   onDeleteForEveryone: () => void;
-  onForward: (messageId: string, targetChatId: string) => void;
+  /** Opens the "Forward to…" picker. */
+  onForward: () => void;
 };
 
 function ActionRow({
@@ -72,8 +83,13 @@ export default function MessageActions({
   karaoke = false,
   mine,
   deleted,
-  messageId,
+  canForward,
   onForward,
+  onReact,
+  myReaction,
+  onRemoveReaction,
+  onEdit,
+  onReply,
   onClose,
   onDeleteForMe,
   onDeleteForEveryone,
@@ -82,8 +98,7 @@ export default function MessageActions({
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const canDeleteForEveryone = mine && !deleted;
-  const canForward = !deleted && !!messageId;
-
+  const showForward = canForward && !deleted;
   return (
     <Modal
       visible={visible}
@@ -91,9 +106,33 @@ export default function MessageActions({
       animationType="fade"
       statusBarTranslucent
       onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose}>
+      <View style={styles.backdrop}>
+        {/* Dimmed area: closes the sheet. It is a sibling *behind* the reaction
+            bar and the sheet, so their own presses always win the touch. */}
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
         {/* Swallow taps on the sheet so they don't dismiss it. */}
         <Pressable onPress={() => undefined} style={styles.sheetWrap}>
+          {/* Quick reactions sit directly above the sheet, in the same layout
+              flow as its buttons so every chip is a reliable tap target. */}
+          {onReact && !deleted ? (
+            <LinearGradient
+              colors={gradients.voiceGlass}
+              locations={[0, 0.55, 1]}
+              style={styles.emojiBar}>
+              {REACTION_EMOJIS.map(emoji => (
+                <Pressable
+                  key={emoji}
+                  onPress={() => onReact(emoji)}
+                  style={({ pressed }) => [
+                    styles.emojiChip,
+                    pressed && styles.emojiChipPressed,
+                  ]}
+                  android_ripple={{ color: 'rgba(0, 229, 255, 0.12)', borderless: false }}>
+                  <Text style={styles.emojiGlyph}>{emoji}</Text>
+                </Pressable>
+              ))}
+            </LinearGradient>
+          ) : null}
           <LinearGradient
             colors={gradients.voiceGlass}
             locations={[0, 0.55, 1]}
@@ -116,6 +155,30 @@ export default function MessageActions({
             </View>
 
             <View style={styles.actions}>
+              {!deleted && myReaction && onRemoveReaction ? (
+                <ActionRow
+                  glyph={myReaction}
+                  label="Remove reaction"
+                  hint="Undo the emoji you added"
+                  onPress={onRemoveReaction}
+                />
+              ) : null}
+              {!deleted && onReply ? (
+                <ActionRow
+                  glyph="↩"
+                  label="Reply"
+                  hint="Quote this message"
+                  onPress={onReply}
+                />
+              ) : null}
+              {!deleted && onEdit ? (
+                <ActionRow
+                  glyph="✎"
+                  label="Edit"
+                  hint="Change the text you sent"
+                  onPress={onEdit}
+                />
+              ) : null}
               <ActionRow
                 glyph="⌫"
                 label="Delete for me"
@@ -131,12 +194,12 @@ export default function MessageActions({
                   onPress={onDeleteForEveryone}
                 />
               )}
-              {canForward && (
+              {showForward && (
                 <ActionRow
                   glyph="⇞"
                   label="Forward"
-                  hint="Forward to another chat"
-                  onPress={() => onForward(messageId!, 'target-chat-id')}
+                  hint="Send it to another chat"
+                  onPress={onForward}
                 />
               )}
             </View>
@@ -149,13 +212,40 @@ export default function MessageActions({
             </Pressable>
           </LinearGradient>
         </Pressable>
-      </Pressable>
+      </View>
     </Modal>
   );
 }
 
 const makeStyles = ({ colors }: ResolvedTheme) =>
   StyleSheet.create({
+    emojiBar: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      marginHorizontal: 12,
+      marginBottom: 8,
+      borderRadius: 28,
+      borderWidth: 1,
+      borderColor: 'rgba(0, 229, 255, 0.22)',
+      paddingHorizontal: 8,
+      paddingVertical: 8,
+      ...glow(colors.glow, 18, 0.24),
+    },
+    emojiChip: {
+      flex: 1,
+      height: 44,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginHorizontal: 2,
+      borderRadius: 18,
+    },
+    emojiChipPressed: {
+      backgroundColor: 'rgba(0, 229, 255, 0.10)',
+    },
+    emojiGlyph: {
+      fontSize: 24,
+      lineHeight: 30,
+    },
     backdrop: {
       flex: 1,
       backgroundColor: 'rgba(2, 4, 10, 0.78)',

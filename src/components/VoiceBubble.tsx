@@ -1,19 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { voiceUrl, type Message } from '../api';
+import { voiceUrl, type Message, type User } from '../api';
 import {
   formatDuration,
   onAudioEvent,
   pauseAudio,
   playAudio,
   resumeAudio,
+  seekAudio,
   stopAudio,
   supportsVoice,
 } from '../audio';
 import { stopPreview } from '../media';
 import { haptic } from '../haptics';
-import { glow, useThemeColors, useThemedStyles, type ResolvedTheme } from '../theme';
+import { glow, useThemeColors, useThemedStyles, withAlpha, type ResolvedTheme } from '../theme';
 import { NeonSpectrum, envelopeFromWaveform } from './NeonSpectrum';
+import { clamp01, registerScrubber } from '../scrubBus';
 
 /**
  * One Neural Drop at a time. The native module only keeps a single player, so
@@ -29,11 +31,12 @@ const notifyActive = (id: string | null) => {
 type Props = {
   message: Message;
   mine: boolean;
+  user?: User;
   /** Re-upload a note whose first attempt failed. */
   onRetry?: (message: Message) => void;
 };
 
-export function VoiceBubble({ message, mine, onRetry }: Props) {
+export function VoiceBubble({ message, mine, user, onRetry }: Props) {
   const colors = useThemeColors();
   const styles = useThemedStyles(makeStyles);
   const [playing, setPlaying] = useState(false);
@@ -47,6 +50,17 @@ export function VoiceBubble({ message, mine, onRetry }: Props) {
 
   /** True while this bubble owns the native player. */
   const owns = useRef(false);
+  /** Set between finger-down and release, so progress events don't fight the drag. */
+  const scrubbing = useRef(false);
+  /** The bars themselves, so a drag anywhere on the bubble maps to the wave. */
+  const trackRef = useRef<React.ComponentRef<typeof View> | null>(null);
+  /** Width of the bars; the drag distance is scaled against it. */
+  const trackWidth = useRef(160);
+  /** Where the finger went down, and the play head's fraction at that moment. */
+  const dragStart = useRef({ pageX: 0, ratio: 0 });
+  /** Latest position, for the gesture handlers (which live outside this render). */
+  const positionRef = useRef(0);
+  positionRef.current = position;
   const levelRef = useRef(0);
   /** Advances on every analyser frame so the bars ripple instead of pulsing in lockstep. */
   const phase = useRef(0);
@@ -63,7 +77,7 @@ export function VoiceBubble({ message, mine, onRetry }: Props) {
     if (!supportsVoice) return;
     const offs = [
       onAudioEvent('onPlaybackProgress', p => {
-        if (owns.current) setPosition(p.positionMs);
+        if (owns.current && !scrubbing.current) setPosition(p.positionMs);
       }),
       onAudioEvent('onPlaybackStarted', p => {
         if (owns.current && p.durationMs > 0) setDuration(p.durationMs);
@@ -127,6 +141,37 @@ export function VoiceBubble({ message, mine, onRetry }: Props) {
     []
   );
 
+  /**
+   * Starts this note at `ratio` of its duration. `start(0)` is a plain play;
+   * any other value is a scrub that begins playback mid-note.
+   */
+  const start = useCallback(
+    async (ratio: number) => {
+      setBusy(true);
+      try {
+        const source = message.localUri ?? (await voiceUrl(message.audioPath as string));
+        // A karaoke bubble may be holding the media player for its backing track.
+        stopPreview();
+        await stopAudio();
+        owns.current = true;
+        notifyActive(message.id);
+        const target = duration > 0 ? Math.round(ratio * duration) : 0;
+        setPosition(target);
+        resetLevel();
+        await playAudio(source);
+        if (target > 0) await seekAudio(target);
+        setPlaying(true);
+      } catch {
+        owns.current = false;
+        notifyActive(null);
+        setPlayError(true);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [duration, message.audioPath, message.id, message.localUri, resetLevel]
+  );
+
   const toggle = useCallback(async () => {
     if (pending || unsent) return;
     haptic('light');
@@ -150,26 +195,60 @@ export function VoiceBubble({ message, mine, onRetry }: Props) {
       owns.current = false;
     }
 
-    setBusy(true);
-    try {
-      const source = message.localUri ?? (await voiceUrl(message.audioPath as string));
-      // A karaoke bubble may be holding the media player for its backing track.
-      stopPreview();
-      await stopAudio();
-      owns.current = true;
-      notifyActive(message.id);
-      setPosition(0);
-      resetLevel();
-      await playAudio(source);
-      setPlaying(true);
-    } catch {
-      owns.current = false;
-      notifyActive(null);
-      setPlayError(true);
-    } finally {
-      setBusy(false);
-    }
-  }, [message.id, message.localUri, message.audioPath, pending, unsent, playing, resetLevel]);
+    await start(0);
+  }, [pending, unsent, playing, resetLevel, start]);
+
+  /**
+   * Starts the note at `ratio` (0..1) of its length. A scrub that lands on a
+   * bubble which was not playing goes through here, so the first thing heard
+   * is the part the finger picked.
+   */
+  const scrubTo = useCallback(
+    (ratio: number) => {
+      scrubbing.current = true;
+      if (duration > 0) setPosition(ratio * duration);
+    },
+    [duration]
+  );
+
+  const finishScrub = useCallback(
+    async (ratio: number) => {
+      scrubbing.current = false;
+      if (duration <= 0 || pending || unsent) return;
+      const target = Math.round(ratio * duration);
+      setPosition(target);
+      // Already loaded (playing or paused): just move the head.
+      if (owns.current) {
+        await seekAudio(target);
+        return;
+      }
+      await start(ratio);
+    },
+    [duration, owns, pending, unsent, start]
+  );
+
+  // The row drives this waveform: its own PanResponder is the only gesture
+  // handler the bubble's Pressable cannot swallow.
+  useEffect(() => {
+    if (pending || unsent || duration <= 0) return;
+    const ratioAfter = (pageX: number) => {
+      const travel = (pageX - dragStart.current.pageX) / Math.max(1, trackWidth.current);
+      return clamp01(dragStart.current.ratio + travel);
+    };
+    return registerScrubber(message.id, {
+      begin: pageX => {
+        dragStart.current = {
+          pageX,
+          ratio: duration > 0 ? positionRef.current / duration : 0,
+        };
+      },
+      scrub: pageX => scrubTo(ratioAfter(pageX)),
+      end: pageX => {
+        finishScrub(ratioAfter(pageX)).catch(() => {});
+      },
+      tap: () => toggle().catch(() => {}),
+    });
+  }, [duration, finishScrub, message.id, pending, scrubTo, toggle, unsent]);
 
   const envelope = useMemo(
     () => envelopeFromWaveform(message.waveform, message.id),
@@ -227,13 +306,21 @@ export function VoiceBubble({ message, mine, onRetry }: Props) {
       </TouchableOpacity>
 
       <View style={styles.body}>
-        <NeonSpectrum
-          values={envelope}
-          progress={ratio}
-          playing={playing}
-          level={level}
-          phase={phase.current}
-        />
+        <View
+          ref={trackRef}
+          style={styles.scrubArea}
+          onLayout={e => {
+            trackWidth.current = e.nativeEvent.layout.width || trackWidth.current;
+          }}>
+          <NeonSpectrum
+            mono={colors.success}
+            values={envelope}
+            progress={ratio}
+            playing={playing}
+            level={level}
+            phase={phase.current}
+          />
+        </View>
         <View style={styles.footer}>
           <Text
             style={[
@@ -264,24 +351,25 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       marginRight: 10,
     },
     playMine: {
-      backgroundColor: 'rgba(0, 229, 255, 0.16)',
+      backgroundColor: withAlpha(colors.accent, 0.16),
       borderColor: colors.accent,
       ...glow(colors.accent, 8, 0.45),
     },
     playTheirs: {
-      backgroundColor: 'rgba(34, 211, 238, 0.10)',
+      backgroundColor: withAlpha(colors.accent, 0.1),
       borderColor: colors.borderGlow,
     },
     playHot: {
-      borderColor: '#39FF88',
-      backgroundColor: 'rgba(57, 255, 136, 0.14)',
-      ...glow('#39FF88', 10, 0.5),
+      borderColor: colors.success,
+      backgroundColor: withAlpha(colors.success, 0.14),
+      ...glow(colors.success, 10, 0.5),
     },
-    playFailed: { borderColor: colors.danger, backgroundColor: 'rgba(255, 77, 109, 0.10)' },
+    playFailed: { borderColor: colors.danger, backgroundColor: withAlpha(colors.danger, 0.1) },
     playGlyph: { color: colors.accent, fontSize: 15, marginLeft: 2 },
     playGlyphFailed: { color: colors.danger, fontSize: 18, marginLeft: 0 },
     pause: { flexDirection: 'row' },
-    pauseBar: { width: 3, height: 13, borderRadius: 1.5, backgroundColor: '#39FF88', marginHorizontal: 2 },
+    pauseBar: { width: 3, height: 13, borderRadius: 1.5, backgroundColor: colors.success, marginHorizontal: 2 },
+    scrubArea: { alignSelf: 'stretch' },
     body: { flex: 1 },
     footer: {
       flexDirection: 'row',
@@ -294,7 +382,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       fontSize: 9,
       fontWeight: '700',
       letterSpacing: 1.4,
-      color: '#39FF88',
+      color: colors.success,
       opacity: 0.72,
     },
     captionLive: { opacity: 1 },

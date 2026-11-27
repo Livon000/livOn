@@ -5,10 +5,17 @@
  * `useTheme()` / `useThemeColors()` and rebuilds its StyleSheet when the tokens
  * change, so an applied patch repaints the app without a reload.
  *
- * Persistence is local (AsyncStorage). The theme is per-device, and the write
- * is debounced because a theme patch can land as a burst of small updates.
+ * Persistence is MMKV: it reads synchronously, so the very first frame is
+ * already painted in the user's theme (no white flash on cold start). The
+ * write is debounced because a theme patch can land as a burst of small
+ * updates, but the write itself is synchronous and cheap.
+ *
+ * Users upgrading from the AsyncStorage era are migrated once: if MMKV holds no
+ * theme we look for the legacy key and copy it across.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Appearance } from 'react-native';
+import { createMMKV } from 'react-native-mmkv';
 import { create } from 'zustand';
 import {
   DEFAULT_CHAT,
@@ -26,6 +33,12 @@ import {
 } from './palette';
 
 const STORAGE_KEY = 'livon:theme:v1';
+/** The key the pre-MMKV build used. Read once, then never again. */
+const LEGACY_STORAGE_KEY = 'livon:theme:v1';
+const DEFAULT_PRESET: PresetId = 'light';
+
+/** What the user picked in Settings → Appearance. */
+export type AppearanceChoice = 'light' | 'dark' | 'system';
 
 export type ResolvedTheme = {
   id: PresetId;
@@ -45,9 +58,22 @@ export type ThemePatch = {
 
 type Persisted = {
   presetId: PresetId;
+  appearance?: AppearanceChoice;
   overrides: Partial<ThemeColors>;
   chat: ChatPrefs;
 };
+
+/** `system` follows the OS; the other two are the mode the user picked. */
+function resolveAppearance(mode: AppearanceChoice): PresetId {
+  if (mode === 'system') {
+    return Appearance.getColorScheme() === 'dark' ? 'dark' : 'light';
+  }
+  return mode;
+}
+
+function isAppearance(value: unknown): value is AppearanceChoice {
+  return value === 'light' || value === 'dark' || value === 'system';
+}
 
 /** A whole-theme value, cheap enough to keep one of. */
 export type ThemeSnapshot = {
@@ -59,6 +85,7 @@ export type ThemeSnapshot = {
 type ThemeState = {
   theme: ResolvedTheme;
   presetId: PresetId;
+  appearance: AppearanceChoice;
   overrides: Partial<ThemeColors>;
   chat: ChatPrefs;
   /** The style before the most recent change, so UNDO survives leaving the screen. */
@@ -66,6 +93,8 @@ type ThemeState = {
   hydrated: boolean;
 
   setPreset: (id: PresetId) => void;
+  /** Light / Dark / System, as chosen on the Appearance row. */
+  setAppearance: (mode: AppearanceChoice) => void;
   patch: (patch: ThemePatch) => void;
   /** Replace the whole theme state (used by Liv AI's undo). */
   restore: (presetId: PresetId, overrides: Partial<ThemeColors>, chat: ChatPrefs) => void;
@@ -78,6 +107,46 @@ type ThemeState = {
 
 /** Colour tokens whose change invalidates each gradient group. */
 const SURFACE_TOKENS: (keyof ThemeColors)[] = ['bg', 'panel', 'panelAlt', 'header', 'headerDark', 'text'];
+
+/* ------------------------------------------------------------------ *
+ * Storage
+ * ------------------------------------------------------------------ */
+
+/**
+ * MMKV opens synchronously. Guard the constructor so a Node test environment
+ * (no native module) still loads this file and simply behaves as a fresh
+ * install.
+ */
+let mmkv: ReturnType<typeof createMMKV> | null = null;
+try {
+  mmkv = createMMKV({ id: 'livon-theme' });
+} catch {
+  mmkv = null;
+}
+
+function readStored(): Partial<Persisted> | null {
+  if (!mmkv) return null;
+  try {
+    const raw = mmkv.getString(STORAGE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as Partial<Persisted>;
+  } catch {
+    return null;
+  }
+}
+
+function writeStored(payload: Persisted) {
+  if (!mmkv) return;
+  try {
+    mmkv.set(STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Storage is best effort; the in-memory theme is still correct.
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Building
+ * ------------------------------------------------------------------ */
 
 function gradientsFor(
   base: ThemeGradients,
@@ -159,7 +228,7 @@ function buildTheme(
   overrides: Partial<ThemeColors>,
   chat: ChatPrefs
 ): ResolvedTheme {
-  const base = PRESETS[presetId] ?? PRESETS.midnight;
+  const base = PRESETS[presetId] ?? PRESETS[DEFAULT_PRESET];
   const colors = ensureReadable({ ...base.colors, ...overrides });
   const touched = new Set(Object.keys(overrides) as (keyof ThemeColors)[]);
   return {
@@ -175,18 +244,41 @@ function buildTheme(
   };
 }
 
+/**
+ * The state the very first render sees.
+ *
+ * `readStored()` is synchronous, so this already contains the user's saved
+ * preset — there is no async gap where the app shows the wrong theme.
+ */
 function initialState(): Pick<
   ThemeState,
-  'theme' | 'presetId' | 'overrides' | 'chat' | 'previous'
+  'theme' | 'presetId' | 'appearance' | 'overrides' | 'chat' | 'previous'
 > {
+  const stored = readStored();
+  // Older saves have no `appearance`: treat their preset as the choice.
+  const appearance: AppearanceChoice = isAppearance(stored?.appearance)
+    ? stored.appearance
+    : isPresetId(stored?.presetId)
+    ? stored.presetId
+    : DEFAULT_PRESET;
+  const presetId = resolveAppearance(appearance);
+  const overrides = sanitizeColors(stored?.overrides);
+  const chat = { ...DEFAULT_CHAT, ...sanitizeChat(stored?.chat) };
   return {
-    theme: buildTheme('midnight', {}, DEFAULT_CHAT),
-    presetId: 'midnight',
-    overrides: {},
-    chat: DEFAULT_CHAT,
+    theme: buildTheme(presetId, overrides, chat),
+    presetId,
+    appearance,
+    overrides,
+    chat,
     previous: null,
   };
 }
+
+const bootState = initialState();
+
+/* ------------------------------------------------------------------ *
+ * Store
+ * ------------------------------------------------------------------ */
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -194,13 +286,13 @@ function scheduleSave(state: ThemeState) {
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     saveTimer = undefined;
-    const payload: Persisted = {
+    writeStored({
       presetId: state.presetId,
+      appearance: state.appearance,
       overrides: state.overrides,
       chat: state.chat,
-    };
-    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(payload)).catch(() => {});
-  }, 400);
+    });
+  }, 250);
 }
 
 export const useThemeStore = create<ThemeState>((set, get) => {
@@ -209,7 +301,9 @@ export const useThemeStore = create<ThemeState>((set, get) => {
     overrides: Partial<ThemeColors>,
     chat: ChatPrefs,
     /** Remember the value being replaced so UNDO can step back. */
-    record = true
+    record = true,
+    /** An explicit preset choice (Liv AI, tap on Appearance) overrides System. */
+    appearance: AppearanceChoice = presetId
   ) => {
     const before = get();
     // Nothing actually changed — don't spend an UNDO slot or a storage write.
@@ -223,6 +317,7 @@ export const useThemeStore = create<ThemeState>((set, get) => {
     const state = {
       ...before,
       presetId,
+      appearance,
       overrides,
       chat,
       theme: buildTheme(presetId, overrides, chat),
@@ -235,8 +330,9 @@ export const useThemeStore = create<ThemeState>((set, get) => {
   };
 
   return {
-    ...initialState(),
-    hydrated: false,
+    ...bootState,
+    // A synchronous boot read means there is nothing to wait for.
+    hydrated: true,
 
     setPreset: id => {
       commit(id, {}, get().chat);
@@ -251,6 +347,11 @@ export const useThemeStore = create<ThemeState>((set, get) => {
       commit(presetId, overrides, { ...get().chat, ...sanitizeChat(next.chat) });
     },
 
+    setAppearance: mode => {
+      const next = resolveAppearance(mode);
+      commit(next, {}, get().chat, true, mode);
+    },
+
     setChat: next => {
       commit(get().presetId, get().overrides, { ...get().chat, ...sanitizeChat(next) });
     },
@@ -262,37 +363,49 @@ export const useThemeStore = create<ThemeState>((set, get) => {
     undo: () => {
       const prev = get().previous;
       if (!prev) return false;
-      commit(prev.presetId, prev.overrides, prev.chat, false);
+      commit(prev.presetId, prev.overrides, prev.chat, false, prev.presetId);
       set({ previous: null });
       return true;
     },
 
     reset: () => {
-      commit('midnight', {}, DEFAULT_CHAT);
+      commit(DEFAULT_PRESET, {}, DEFAULT_CHAT);
     },
 
+    /**
+     * One-time migration from the AsyncStorage era, plus a final hydration
+     * flag for code that gates on it. The theme itself is already correct
+     * because `initialState()` read MMKV synchronously.
+     */
     hydrate: async () => {
-      if (get().hydrated) return;
-      try {
-        const raw = await AsyncStorage.getItem(STORAGE_KEY);
-        if (raw) {
-          const saved = JSON.parse(raw) as Partial<Persisted>;
-          const presetId = isPresetId(saved.presetId) ? saved.presetId : 'midnight';
-          const overrides = sanitizeColors(saved.overrides);
-          const chat = { ...DEFAULT_CHAT, ...sanitizeChat(saved.chat) };
-          set({
-            presetId,
-            overrides,
-            chat,
-            theme: buildTheme(presetId, overrides, chat),
-            previous: null,
-          });
+      if (mmkv && !mmkv.getString(STORAGE_KEY)) {
+        try {
+          const legacy = await AsyncStorage.getItem(LEGACY_STORAGE_KEY);
+          if (legacy) {
+            const saved = JSON.parse(legacy) as Partial<Persisted>;
+            const appearance: AppearanceChoice = isAppearance(saved.appearance)
+              ? saved.appearance
+              : isPresetId(saved.presetId)
+              ? saved.presetId
+              : DEFAULT_PRESET;
+            const presetId = resolveAppearance(appearance);
+            const overrides = sanitizeColors(saved.overrides);
+            const chat = { ...DEFAULT_CHAT, ...sanitizeChat(saved.chat) };
+            writeStored({ presetId, appearance, overrides, chat });
+            set({
+              presetId,
+              appearance,
+              overrides,
+              chat,
+              theme: buildTheme(presetId, overrides, chat),
+              previous: null,
+            });
+          }
+        } catch {
+          // Corrupt or unreadable storage: keep the default theme.
         }
-      } catch {
-        // Corrupt or unreadable storage: keep the default theme.
-      } finally {
-        set({ hydrated: true });
       }
+      set({ hydrated: true });
     },
   };
 });

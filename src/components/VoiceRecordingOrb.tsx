@@ -9,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
-import { glow, useThemeColors, useThemedStyles, type ResolvedTheme, useTheme } from '../theme';
+import { FONTS, glow, useThemeColors, useThemedStyles, withAlpha, type ResolvedTheme, useTheme } from '../theme';
 
 interface VoiceRecordingOrbProps {
   /** Live duration of the recording in milliseconds */
@@ -237,15 +237,15 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       bottom: 95,
       left: 20,
       right: 20,
-      backgroundColor: 'rgba(9, 15, 28, 0.96)',
-      borderColor: 'rgba(124, 92, 255, 0.38)',
+      backgroundColor: colors.panel,
+      borderColor: withAlpha(colors.accent, 0.45),
       borderWidth: 1,
       borderRadius: 28,
       paddingVertical: 20,
       paddingHorizontal: 20,
       alignItems: 'center',
       zIndex: 99,
-      ...glow('#7C5CFF', 26, 0.42),
+      ...glow(colors.accent, 22, 0.35),
     },
     headerRow: {
       flexDirection: 'row',
@@ -261,12 +261,14 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       ...glow(colors.danger, 10, 0.9),
     },
     headerText: {
-      color: '#E6F7FF',
+      fontFamily: FONTS.regular,
+      color: colors.text,
       fontSize: 12,
       fontWeight: '700',
       letterSpacing: 2.2,
     },
     timer: {
+      fontFamily: FONTS.regular,
       fontSize: 22,
       color: colors.text,
       fontWeight: '300',
@@ -286,17 +288,17 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       width: 140,
       height: 140,
       borderRadius: 70,
-      backgroundColor: '#8B5CF6',
-      ...glow('#8B5CF6', 32, 0.8),
+      backgroundColor: colors.accent,
+      ...glow(colors.accent, 28, 0.6),
     },
     orbWrapper: {
       width: 136,
       height: 136,
       borderRadius: 68,
       overflow: 'hidden',
-      backgroundColor: '#0F0C20',
+      backgroundColor: colors.panelAlt,
       borderWidth: 1.5,
-      borderColor: 'rgba(168, 85, 247, 0.55)',
+      borderColor: withAlpha(colors.accent, 0.55),
     },
     orbImage: {
       width: '100%',
@@ -341,6 +343,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       backgroundColor: colors.accent,
     },
     subHint: {
+      fontFamily: FONTS.regular,
       color: colors.subtext,
       fontSize: 12,
       letterSpacing: 0.4,
@@ -360,17 +363,18 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       alignItems: 'center',
     },
     cancelBtn: {
-      backgroundColor: 'rgba(255, 77, 109, 0.15)',
+      backgroundColor: withAlpha(colors.danger, 0.16),
       borderWidth: 1,
-      borderColor: 'rgba(255, 77, 109, 0.35)',
+      borderColor: withAlpha(colors.danger, 0.4),
     },
     cancelText: {
+      fontFamily: FONTS.regular,
       color: colors.danger,
       fontSize: 16,
       fontWeight: '700',
     },
     micActiveBtn: {
-      backgroundColor: 'rgba(124, 92, 255, 0.22)',
+      backgroundColor: withAlpha(colors.accent, 0.22),
       borderWidth: 1.5,
       borderColor: colors.purple,
       ...glow(colors.purple, 12, 0.6),

@@ -26,7 +26,7 @@ import { haptic } from '../haptics';
 import { api } from '../api';
 import { askLivAi } from '../livai/client';
 import { analyzeBackground } from '../livai/photo';
-import { PRESET_IDS, PRESETS, useTheme, useThemeStore, useThemedStyles, type ResolvedTheme } from '../theme';
+import { FONTS, PRESET_IDS, PRESETS, useTheme, useThemeStore, useThemedStyles, type ResolvedTheme } from '../theme';
 import type { ThemePatch } from '../theme';
 
 type Bubble = {
@@ -441,6 +441,7 @@ const makeStyles = ({ colors, chat }: ResolvedTheme) =>
       borderTopLeftRadius: Math.max(3, Math.round(chat.bubbleRadius * 0.25)),
     },
     bubbleUser: {
+      fontFamily: FONTS.regular,
       backgroundColor: colors.outgoing,
       borderColor: colors.borderGlow,
       borderTopRightRadius: Math.max(3, Math.round(chat.bubbleRadius * 0.25)),
@@ -449,6 +450,7 @@ const makeStyles = ({ colors, chat }: ResolvedTheme) =>
     thinking: { flexDirection: 'row', alignItems: 'center' },
     thinkingText: { color: colors.subtext, fontSize: 14, marginLeft: 8, fontStyle: 'italic' },
     sectionLabel: {
+      fontFamily: FONTS.regular,
       color: colors.subtext,
       fontSize: 10,
       fontWeight: '800',
@@ -525,7 +527,7 @@ const makeStyles = ({ colors, chat }: ResolvedTheme) =>
       paddingVertical: 10,
       borderTopWidth: 1,
       borderTopColor: colors.border,
-      backgroundColor: colors.header,
+      backgroundColor: colors.panel,
     },
     input: {
       flex: 1,
@@ -538,7 +540,7 @@ const makeStyles = ({ colors, chat }: ResolvedTheme) =>
       paddingBottom: 10,
       borderRadius: 20,
       borderWidth: 1,
-      borderColor: colors.border,
+      borderColor: colors.accent,
       backgroundColor: colors.panel,
     },
     send: {

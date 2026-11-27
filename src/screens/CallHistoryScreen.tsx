@@ -5,10 +5,9 @@
  * `call_history` table when it is reachable. Tapping a row reopens the chat,
  * so a missed call is one tap from being returned.
  */
-import React, { useCallback, useState } from 'react';
-import { FlatList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useCallback, useMemo, useState } from 'react';
+import { FlatList, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import LinearGradient from 'react-native-linear-gradient';
 import { useFocusEffect } from '@react-navigation/native';
 
 import {
@@ -19,11 +18,13 @@ import {
 } from '../call/callHistory';
 import { openChat } from '../navigation/openChat';
 import { haptic } from '../haptics';
+import { Avatar, SearchIcon } from '../ui';
 import {
-  brand,
   formatListTime,
-  glow,
-  useTheme,
+  isDark,
+  mix,
+  TYPOGRAPHY,
+  useThemeColors,
   useThemedStyles,
   type ResolvedTheme,
 } from '../theme';
@@ -33,7 +34,7 @@ function statusLabel(record: CallRecord): string {
     case 'missed':
       return record.direction === 'incoming' ? 'Missed' : 'No answer';
     case 'declined':
-      return record.direction === 'incoming' ? 'Declined' : 'Declined';
+      return 'Declined';
     case 'busy':
       return 'Busy';
     case 'failed':
@@ -55,9 +56,10 @@ function isUnanswered(record: CallRecord): boolean {
 }
 
 export default function CallHistoryScreen() {
-  const gradients = useTheme().gradients;
+  const colors = useThemeColors();
   const styles = useThemedStyles(makeStyles);
   const records = useCallLog(state => state.records);
+  const [query, setQuery] = useState('');
   const [, setVersion] = useState(0);
 
   useFocusEffect(
@@ -71,27 +73,32 @@ export default function CallHistoryScreen() {
     }, [])
   );
 
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return records;
+    return records.filter(r =>
+      `${r.peerName} ${r.coromName ?? ''}`.toLowerCase().includes(q)
+    );
+  }, [records, query]);
+
   const renderItem = ({ item }: { item: CallRecord }) => {
     const missed = isUnanswered(item);
     const outgoing = item.direction === 'outgoing';
     const title = item.peerName || 'livOn';
     return (
       <TouchableOpacity
-        style={styles.row}
-        activeOpacity={0.7}
+        style={styles.card}
+        activeOpacity={0.75}
         onPress={() => {
           haptic('light');
           if (item.chatId && item.peerId) void openChat(item.chatId, item.peerId);
         }}>
-        <View style={[styles.glyph, missed && styles.glyphMissed]}>
-          <Text style={[styles.glyphText, missed && styles.glyphTextMissed]}>
-            {item.kind === 'corom' ? '▣' : outgoing ? '↗' : '↙'}
-          </Text>
-        </View>
+        <Avatar
+          user={{ id: item.peerId, name: title, photoUrl: null, phone: '' }}
+          size={48}
+        />
         <View style={styles.body}>
-          <Text
-            style={[styles.name, missed && styles.nameMissed]}
-            numberOfLines={1}>
+          <Text style={[styles.name, missed && styles.nameMissed]} numberOfLines={1}>
             {title}
           </Text>
           <Text style={styles.meta} numberOfLines={1}>
@@ -111,27 +118,35 @@ export default function CallHistoryScreen() {
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
-      <LinearGradient
-        colors={gradients.glassHeader}
-        start={{ x: 0, y: 0 }}
-        end={{ x: 0, y: 1 }}
-        style={styles.header}>
-        <View style={styles.headerSpacer} />
-        <Text style={styles.title}>CALLS</Text>
-        <View style={styles.headerSpacer} />
-      </LinearGradient>
+      <View style={styles.header}>
+        <Text style={styles.greeting}>Recent activity</Text>
+        <Text style={styles.title}>Calls</Text>
+      </View>
+
+      <View style={styles.searchWrap}>
+        <SearchIcon color={colors.subtext} size={17} />
+        <TextInput
+          style={styles.search}
+          value={query}
+          onChangeText={setQuery}
+          placeholder="Search calls"
+          placeholderTextColor={colors.subtext}
+          returnKeyType="search"
+        />
+      </View>
 
       <FlatList
-        data={records}
+        data={visible}
         keyExtractor={r => r.id}
         renderItem={renderItem}
-        ItemSeparatorComponent={() => <View style={styles.sep} />}
-        contentContainerStyle={records.length === 0 && styles.emptyWrap}
+        contentContainerStyle={styles.list}
         ListEmptyComponent={
           <View style={styles.empty}>
-            <Text style={styles.emptyTitle}>No calls yet</Text>
+            <Text style={styles.emptyTitle}>{records.length ? 'No matches' : 'No calls yet'}</Text>
             <Text style={styles.emptyText}>
-              Calls you make or receive will be listed here, with what happened.
+              {records.length
+                ? 'Try a different name.'
+                : 'Calls you make or receive will be listed here, with what happened.'}
             </Text>
           </View>
         }
@@ -143,61 +158,57 @@ export default function CallHistoryScreen() {
 const makeStyles = ({ colors }: ResolvedTheme) =>
   StyleSheet.create({
     safe: { flex: 1, backgroundColor: colors.bg },
-    header: {
-      paddingHorizontal: 16,
-      paddingVertical: 14,
+    header: { paddingHorizontal: 20, paddingTop: 6 },
+    greeting: { ...TYPOGRAPHY.greeting, color: colors.subtext },
+    title: { ...TYPOGRAPHY.display, color: colors.text, marginTop: 2 },
+    searchWrap: {
       flexDirection: 'row',
       alignItems: 'center',
-      justifyContent: 'space-between',
-      borderBottomWidth: 1,
-      borderBottomColor: 'rgba(0, 229, 255, 0.32)',
-      ...glow(colors.glow, 14, 0.28),
-    },
-    title: {
-      color: colors.accent,
-      fontSize: 18,
-      fontWeight: '800',
-      letterSpacing: 4,
-      textShadowColor: colors.accent,
-      textShadowRadius: 12,
-    },
-    headerSpacer: { width: 30 },
-    row: {
-      flexDirection: 'row',
-      alignItems: 'center',
+      gap: 9,
+      marginHorizontal: 20,
+      marginTop: 16,
       paddingHorizontal: 16,
-      paddingVertical: 13,
-    },
-    glyph: {
-      width: 40,
-      height: 40,
-      borderRadius: 20,
-      alignItems: 'center',
-      justifyContent: 'center',
+      minHeight: 48,
+      borderRadius: 24,
       borderWidth: 1,
-      borderColor: brand.cyan,
-      backgroundColor: 'rgba(0, 243, 255, 0.08)',
+      borderColor: colors.border,
+      backgroundColor: colors.panel,
     },
-    glyphMissed: { borderColor: 'rgba(255, 77, 109, 0.75)', backgroundColor: 'rgba(255, 77, 109, 0.08)' },
-    glyphText: { color: brand.cyan, fontSize: 17, fontWeight: '700' },
-    glyphTextMissed: { color: colors.danger },
-    body: { flex: 1, marginLeft: 14 },
-    name: { color: colors.text, fontSize: 16, fontWeight: '600' },
-    nameMissed: { color: colors.danger },
-    meta: { color: colors.subtext, fontSize: 11.5, marginTop: 2, letterSpacing: 0.3 },
-    right: { alignItems: 'flex-end', marginLeft: 10, maxWidth: 96 },
-    time: { color: colors.subtext, fontSize: 11 },
-    status: { color: colors.subtext, fontSize: 11.5, marginTop: 3, fontWeight: '600' },
-    statusMissed: { color: colors.danger },
-    sep: { height: 1, backgroundColor: colors.border, marginLeft: 70 },
-    emptyWrap: { flex: 1 },
-    empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32 },
-    emptyTitle: { fontSize: 18, fontWeight: '700', color: colors.accent, letterSpacing: 1 },
+    search: { ...TYPOGRAPHY.body, flex: 1, color: colors.text, paddingVertical: 10 },
+    list: { paddingTop: 14, paddingBottom: 120 },
+    card: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      marginHorizontal: 16,
+      marginBottom: 10,
+      paddingHorizontal: 14,
+      paddingVertical: 13,
+      borderRadius: 18,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.panel,
+    },
+    body: { flex: 1, marginLeft: 13 },
+    name: { ...TYPOGRAPHY.rowTitle, color: colors.text },
+    // Danger red at 16px needs deepening to clear AA on the light panel.
+    nameMissed: { color: isDark(colors.bg) ? colors.danger : mix(colors.danger, '#000000', 0.22) },
+    meta: { ...TYPOGRAPHY.caption, fontSize: 12, color: colors.subtext, marginTop: 2 },
+    right: { alignItems: 'flex-end', marginLeft: 10, maxWidth: 100 },
+    time: { ...TYPOGRAPHY.caption, fontSize: 11.5, color: colors.subtext },
+    status: {
+      ...TYPOGRAPHY.caption,
+      fontSize: 12,
+      fontWeight: '600',
+      color: colors.subtext,
+      marginTop: 3,
+    },
+    statusMissed: { color: isDark(colors.bg) ? colors.danger : mix(colors.danger, '#000000', 0.22) },
+    empty: { alignItems: 'center', paddingHorizontal: 32, paddingTop: 60 },
+    emptyTitle: { ...TYPOGRAPHY.heading, color: colors.text },
     emptyText: {
-      fontSize: 14,
+      ...TYPOGRAPHY.caption,
       color: colors.subtext,
       marginTop: 8,
       textAlign: 'center',
-      lineHeight: 20,
     },
   });

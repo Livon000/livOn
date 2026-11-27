@@ -16,7 +16,17 @@ import { useSession } from '../SessionContext';
 import { pickerErrorText } from '../media';
 import { haptic } from '../haptics';
 import { Avatar } from '../ui';
-import { glow, useTheme, useThemeColors, useThemedStyles, type ResolvedTheme } from '../theme';
+import {
+  contrast,
+  TYPOGRAPHY,
+  useTheme,
+  useThemeColors,
+  useThemeStore,
+  useThemedStyles,
+  withAlpha,
+  type AppearanceChoice,
+  type ResolvedTheme,
+} from '../theme';
 import { UPDATER_AVAILABLE, getCurrentVersion, requestUpdateCheck } from '../updates';
 import codePush from '@revopush/react-native-code-push';
 import AvatarSheet from '../components/AvatarSheet';
@@ -28,6 +38,12 @@ const PICK_OPTIONS = {
   selectionLimit: 1,
 };
 
+const APPEARANCE_OPTIONS: { mode: AppearanceChoice; label: string }[] = [
+  { mode: 'light', label: 'Light' },
+  { mode: 'dark', label: 'Dark' },
+  { mode: 'system', label: 'System' },
+];
+
 export default function SettingsScreen({ navigation }: any) {
   const colors = useThemeColors();
   const styles = useThemedStyles(makeStyles);
@@ -38,6 +54,8 @@ export default function SettingsScreen({ navigation }: any) {
   const [saving, setSaving] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [sheetVisible, setSheetVisible] = useState(false);
+  const appearance = useThemeStore(state => state.appearance);
+  const setAppearance = useThemeStore(state => state.setAppearance);
   const [version, setVersion] = useState('');
   // Label of the silent JS bundle currently running (absent when the app is
   // running the bundle that shipped inside the APK).
@@ -153,86 +171,114 @@ export default function SettingsScreen({ navigation }: any) {
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>Settings</Text>
-      </View>
-      <ScrollView contentContainerStyle={styles.body}>
-        <TouchableOpacity
-          style={styles.photoWrap}
-          onPress={() => setSheetVisible(true)}
-          disabled={photoBusy}
-          activeOpacity={0.8}>
-          <View>
-            <Avatar user={user} size={110} />
-            {photoBusy && (
-              <View style={styles.photoOverlay}>
-                <ActivityIndicator color={colors.accent} size="large" />
-              </View>
-            )}
-          </View>
-          <Text style={styles.photoHint}>
-            {photoBusy ? 'Uploading…' : 'Tap to change photo'}
+      <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>
+        <Text style={styles.greeting}>Account and look</Text>
+        <Text style={styles.title}>Settings</Text>
+
+        <View style={styles.card}>
+          <TouchableOpacity
+            style={styles.profile}
+            onPress={() => setSheetVisible(true)}
+            disabled={photoBusy}
+            activeOpacity={0.8}>
+            <View>
+              <Avatar user={user} size={64} />
+              {photoBusy && (
+                <View style={styles.photoOverlay}>
+                  <ActivityIndicator color={colors.accent} size="small" />
+                </View>
+              )}
+            </View>
+            <View style={styles.profileBody}>
+              <Text style={styles.profileName} numberOfLines={1}>
+                {user?.name?.trim() || 'Your profile'}
+              </Text>
+              <Text style={styles.profileHint}>{photoBusy ? 'Uploading…' : 'Tap to change photo'}</Text>
+            </View>
+          </TouchableOpacity>
+
+          <View style={styles.divider} />
+
+          <Text style={styles.fieldLabel}>Name</Text>
+          <TextInput
+            style={styles.input}
+            value={name}
+            onChangeText={setName}
+            placeholder="Your name"
+            placeholderTextColor={colors.subtext}
+            maxLength={40}
+          />
+
+          <Text style={styles.fieldLabel}>About</Text>
+          <TextInput
+            style={styles.input}
+            value={about}
+            onChangeText={setAbout}
+            placeholder="Hey there! I am using livOn"
+            placeholderTextColor={colors.subtext}
+            maxLength={140}
+          />
+
+          <Text style={styles.fieldLabel}>Account</Text>
+          <Text style={styles.readonlyText} numberOfLines={1}>
+            {user?.email || user?.phone}
           </Text>
-        </TouchableOpacity>
-
-        <Text style={styles.label}>Name</Text>
-        <TextInput
-          style={styles.input}
-          value={name}
-          onChangeText={setName}
-          placeholder="Your name"
-          placeholderTextColor={colors.subtext}
-          maxLength={40}
-        />
-
-        <Text style={styles.label}>About</Text>
-        <TextInput
-          style={styles.input}
-          value={about}
-          onChangeText={setAbout}
-          placeholder="Hey there! I am using livOn"
-          placeholderTextColor={colors.subtext}
-          maxLength={140}
-        />
-
-        <Text style={styles.label}>Account</Text>
-        <View style={styles.readonly}>
-          <Text style={styles.readonlyText}>{user?.email || user?.phone}</Text>
         </View>
 
-        <Text style={styles.label}>Style</Text>
+        <Text style={styles.groupLabel}>Style</Text>
         <TouchableOpacity
-          style={styles.livai}
+          style={styles.rowCard}
           onPress={() => {
             haptic('light');
             navigation.navigate('LivAi');
           }}
-          activeOpacity={0.85}>
-          <View style={styles.livaiGlyph}>
-            <Text style={styles.livaiGlyphText}>✦</Text>
+          activeOpacity={0.8}>
+          <View style={styles.glyph}>
+            <Text style={styles.glyphText}>✦</Text>
           </View>
-          <View style={styles.updateBody}>
-            <Text style={styles.updateTitle}>Liv AI</Text>
-            <Text style={styles.updateHint}>
+          <View style={styles.rowBody}>
+            <Text style={styles.rowTitle}>Liv AI</Text>
+            <Text style={styles.rowHint} numberOfLines={2}>
               Current: {theme.name}
               {theme.customised ? ' (custom)' : ''} · tap to restyle livOn by chatting
             </Text>
           </View>
-          <Text style={styles.updateChevron}>›</Text>
+          <Text style={styles.chevron}>›</Text>
         </TouchableOpacity>
+
+        <Text style={styles.groupLabel}>Appearance</Text>
+        <View style={styles.segment}>
+          {APPEARANCE_OPTIONS.map(({ mode, label }) => {
+            const active = appearance === mode;
+            return (
+              <TouchableOpacity
+                key={mode}
+                style={[styles.segmentItem, active && styles.segmentItemActive]}
+                onPress={() => {
+                  haptic('light');
+                  setAppearance(mode);
+                }}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                activeOpacity={0.85}>
+                <Text style={[styles.segmentText, active && styles.segmentTextActive]}>{label}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
 
         {UPDATER_AVAILABLE && (
           <>
-            <Text style={styles.label}>App</Text>
-            <TouchableOpacity style={styles.update} onPress={requestUpdateCheck} activeOpacity={0.8}>
-              <View style={styles.updateBody}>
-                <Text style={styles.updateTitle}>Check for updates</Text>
-                <Text style={styles.updateHint}>
+            <Text style={styles.groupLabel}>App</Text>
+            <TouchableOpacity style={styles.rowCard} onPress={requestUpdateCheck} activeOpacity={0.8}>
+              <View style={styles.rowBody}>
+                <Text style={styles.rowTitle}>Check for updates</Text>
+                <Text style={styles.rowHint}>
                   livOn {version || '…'}
                   {otaLabel ? ` · update ${otaLabel}` : ''}
                 </Text>
               </View>
-              <Text style={styles.updateChevron}>›</Text>
+              <Text style={styles.chevron}>›</Text>
             </TouchableOpacity>
           </>
         )}
@@ -261,88 +307,111 @@ export default function SettingsScreen({ navigation }: any) {
 const makeStyles = ({ colors }: ResolvedTheme) =>
   StyleSheet.create({
     safe: { flex: 1, backgroundColor: colors.bg },
-    header: {
-      backgroundColor: colors.header,
-      paddingHorizontal: 18,
-      paddingVertical: 14,
-      borderBottomWidth: 1,
-      borderBottomColor: colors.borderGlow,
+    body: { paddingHorizontal: 20, paddingTop: 6, paddingBottom: 120 },
+    greeting: { ...TYPOGRAPHY.greeting, color: colors.subtext },
+    title: { ...TYPOGRAPHY.display, color: colors.text, marginTop: 2 },
+    card: {
+      marginTop: 18,
+      borderRadius: 20,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.panel,
+      paddingHorizontal: 16,
+      paddingVertical: 6,
     },
-    headerTitle: { color: colors.accent, fontSize: 22, fontWeight: '800', letterSpacing: 3, textShadowColor: colors.accent, textShadowRadius: 12 },
-    body: { padding: 22, paddingBottom: 60 },
-    photoWrap: { alignItems: 'center', marginBottom: 10 },
+    profile: { flexDirection: 'row', alignItems: 'center', paddingVertical: 14 },
+    profileBody: { flex: 1, marginLeft: 14 },
+    profileName: { ...TYPOGRAPHY.heading, color: colors.text },
+    profileHint: { ...TYPOGRAPHY.caption, color: colors.link, marginTop: 3 },
     photoOverlay: {
       position: 'absolute',
       top: 0,
       left: 0,
       right: 0,
       bottom: 0,
-      borderRadius: 55,
+      borderRadius: 32,
       alignItems: 'center',
       justifyContent: 'center',
-      backgroundColor: 'rgba(2, 4, 10, 0.55)',
+      backgroundColor: 'rgba(2, 4, 10, 0.45)',
     },
-    photoHint: { color: colors.link, marginTop: 14, fontSize: 13, letterSpacing: 1 },
-    label: { color: colors.accent, fontSize: 12, fontWeight: '700', marginTop: 24, marginBottom: 6, letterSpacing: 2 },
+    divider: { height: 1, backgroundColor: colors.border },
+    fieldLabel: { ...TYPOGRAPHY.label, color: colors.subtext, marginTop: 16 },
     input: {
-      borderBottomWidth: 1,
-      borderBottomColor: colors.borderGlow,
-      paddingVertical: 8,
-      fontSize: 17,
+      ...TYPOGRAPHY.body,
       color: colors.text,
-    },
-    readonly: {
-      borderBottomWidth: 1,
-      borderBottomColor: colors.border,
-      paddingVertical: 8,
-    },
-    readonlyText: { fontSize: 17, color: colors.subtext },
-    update: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      borderWidth: 1,
-      borderColor: colors.borderGlow,
-      backgroundColor: colors.panel,
-      borderRadius: 12,
+      marginTop: 6,
+      marginBottom: 10,
+      paddingVertical: 11,
       paddingHorizontal: 14,
-      paddingVertical: 12,
-    },
-    updateBody: { flex: 1 },
-    updateTitle: { color: colors.text, fontSize: 15, fontWeight: '600' },
-    updateHint: { color: colors.subtext, fontSize: 12, marginTop: 2 },
-    updateChevron: { color: colors.subtext, fontSize: 24, marginLeft: 8 },
-    livai: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      borderWidth: 1,
-      borderColor: colors.accent,
-      backgroundColor: colors.panelAlt,
       borderRadius: 14,
-      paddingHorizontal: 14,
-      paddingVertical: 13,
-      ...glow(colors.accent, 12, 0.4),
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.panelAlt,
     },
-    livaiGlyph: {
-      width: 34,
-      height: 34,
-      borderRadius: 17,
+    readonlyText: { ...TYPOGRAPHY.body, color: colors.subtext, paddingVertical: 12 },
+    groupLabel: {
+      ...TYPOGRAPHY.label,
+      color: colors.subtext,
+      marginTop: 22,
+      marginBottom: 10,
+      marginLeft: 4,
+    },
+    rowCard: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      borderRadius: 18,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.panel,
+      paddingHorizontal: 14,
+      paddingVertical: 14,
+      minHeight: 44,
+    },
+    glyph: {
+      width: 36,
+      height: 36,
+      borderRadius: 18,
       alignItems: 'center',
       justifyContent: 'center',
-      borderWidth: 1,
-      borderColor: colors.accent,
-      backgroundColor: colors.panel,
+      backgroundColor: withAlpha(colors.accent, 0.14),
       marginRight: 12,
     },
-    livaiGlyphText: { color: colors.accent, fontSize: 18, fontWeight: '800' },
+    glyphText: { color: colors.accent, fontSize: 17, fontWeight: '800' },
+    rowBody: { flex: 1 },
+    rowTitle: { ...TYPOGRAPHY.rowTitle, color: colors.text },
+    rowHint: { ...TYPOGRAPHY.caption, color: colors.subtext, marginTop: 2 },
+    chevron: { color: colors.subtext, fontSize: 24, marginLeft: 8 },
     save: {
-      marginTop: 36,
-      backgroundColor: colors.accent,
-      borderRadius: 10,
+      marginTop: 28,
+      backgroundColor: colors.success,
+      borderRadius: 16,
       paddingVertical: 15,
+      minHeight: 50,
       alignItems: 'center',
-      ...glow(colors.accent, 14, 0.7),
+      justifyContent: 'center',
     },
-    saveText: { color: colors.bg, fontSize: 16, fontWeight: '800', letterSpacing: 2 },
-    signOut: { marginTop: 24, alignItems: 'center' },
-    signOutText: { color: colors.danger, fontSize: 15, fontWeight: '700', letterSpacing: 1 },
+    saveText: { ...TYPOGRAPHY.button, color: '#FFFFFF', fontWeight: '700' },
+    segment: {
+      flexDirection: 'row',
+      backgroundColor: colors.panel,
+      borderRadius: 16,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: 4,
+    },
+    segmentItem: {
+      flex: 1,
+      minHeight: 44,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: 12,
+    },
+    segmentItemActive: { backgroundColor: colors.accent },
+    segmentText: { ...TYPOGRAPHY.button, fontSize: 13.5, color: colors.subtext },
+    segmentTextActive: {
+      // Whichever of white/near-black clears AA on the accent background.
+      color: contrast('#FFFFFF', colors.accent) >= 4.5 ? '#FFFFFF' : '#140B23',
+    },
+    signOut: { marginTop: 22, alignItems: 'center', minHeight: 44, justifyContent: 'center' },
+    signOutText: { ...TYPOGRAPHY.button, color: colors.danger },
   });

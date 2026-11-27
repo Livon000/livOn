@@ -40,7 +40,7 @@ import {
   toggleMute,
   toggleSpeaker,
 } from './callSignaling';
-import { brand, useThemeColors, useThemedStyles, type ResolvedTheme } from '../theme';
+import { CALL_COLORS, FONTS, brand, useThemeColors, useThemedStyles, withAlpha, type ResolvedTheme } from '../theme';
 import { api } from '../api';
 import { useChatStore } from '../chatStore';
 
@@ -128,8 +128,8 @@ function SealActions({
         onPress={primary}
         activeOpacity={0.7}
         hitSlop={{ top: 12, bottom: 12, left: 16, right: 16 }}>
-        <LinearGradient colors={[brand.cyan, '#00C2D4']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={styles.primaryWrap}>
-          <Text style={[styles.primary, { color: colors.bg }]}>{primaryLabel}</Text>
+        <LinearGradient colors={[CALL_COLORS.accent, colors.link]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={styles.primaryWrap}>
+          <Text style={[styles.primary, { color: CALL_COLORS.surface }]}>{primaryLabel}</Text>
         </LinearGradient>
       </TouchableOpacity>
     </View>
@@ -309,7 +309,7 @@ function Controls({
           <View
             style={[
               styles.pillDot,
-              { backgroundColor: speakerOn ? brand.cyan : colors.subtext },
+              { backgroundColor: speakerOn ? brand.cyan : CALL_COLORS.subtext },
             ]}
           />
           <Text style={[styles.pillText, speakerOn && { color: brand.cyan }]}>
@@ -338,7 +338,7 @@ function Controls({
       <Text style={styles.duration}>{ritualDuration(startedAt)}{tick % 2 ? '' : ''}</Text>
       <TouchableOpacity onPress={hangUp} activeOpacity={0.75}>
         <LinearGradient
-          colors={['rgba(255, 77, 109, 0.18)', 'rgba(255, 77, 109, 0.30)']}
+          colors={[withAlpha(CALL_COLORS.danger, 0.18), withAlpha(CALL_COLORS.danger, 0.30)]}
           style={styles.hangupWrap}>
           <Text style={styles.hangup}>✕ END</Text>
         </LinearGradient>
@@ -454,7 +454,6 @@ function InviteSheet({
   onClose: () => void;
   onInvite: (peers: CallPeer[]) => void;
 }) {
-  const colors = useThemeColors();
   const styles = useThemedStyles(makeStyles);
   const chats = useChatStore(s => s.chats);
   const [people, setPeople] = useState<CallPeer[]>([]);
@@ -525,7 +524,7 @@ function InviteSheet({
         value={q}
         onChangeText={setQ}
         placeholder="Search chats or people"
-        placeholderTextColor={colors.subtext}
+        placeholderTextColor={CALL_COLORS.subtext}
       />
       <ScrollView style={styles.inviteList} contentContainerStyle={styles.inviteListContent}>
         {rows.map(peer => (
@@ -564,7 +563,6 @@ function InviteSheet({
 /* ── the overlay ────────────────────────────────────────────────────── */
 
 export default function CallLayer() {
-  const colors = useThemeColors();
   const styles = useThemedStyles(makeStyles);
   const {
     phase,
@@ -676,7 +674,7 @@ export default function CallLayer() {
       : phase === 'ringing'
       ? brand.violet
       : phase === 'failed'
-      ? colors.danger
+      ? CALL_COLORS.danger
       : brand.cyan;
 
   return (
@@ -819,7 +817,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       left: 0,
       right: 0,
       bottom: 0,
-      backgroundColor: 'rgba(3, 7, 13, 0.985)',
+      backgroundColor: CALL_COLORS.surface,
       alignItems: 'center',
       justifyContent: 'center',
       zIndex: 100,
@@ -859,31 +857,34 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
     sealRing: {
       position: 'absolute',
       borderWidth: 1.4,
-      borderColor: colors.accent,
+      borderColor: CALL_COLORS.accent,
     },
     bodyWrap: { alignItems: 'center' },
     peerName: {
+      fontFamily: FONTS.regular,
       marginTop: 10,
-      color: colors.text,
+      color: CALL_COLORS.text,
       fontSize: 16,
       fontWeight: '700',
       letterSpacing: 0.5,
-      textShadowColor: colors.accent,
+      textShadowColor: colors.glowInk,
       textShadowRadius: 8,
     },
-    selfName: { color: colors.subtext, fontSize: 11, letterSpacing: 2, marginTop: 6 },
+    selfName: { color: CALL_COLORS.subtext, fontSize: 11, letterSpacing: 2, marginTop: 6 },
     phaseLabel: {
-      color: colors.accent,
+      fontFamily: FONTS.regular,
+      color: CALL_COLORS.accent,
       fontSize: 12,
       letterSpacing: 3,
       marginTop: 26,
       fontWeight: '700',
-      textShadowColor: colors.accent,
+      textShadowColor: colors.glowInk,
       textShadowRadius: 10,
     },
-    statusText: { color: colors.text, fontSize: 15, marginTop: 12 },
+    statusText: { color: CALL_COLORS.text, fontSize: 15, marginTop: 12 },
     errorText: {
-      color: colors.danger,
+      fontFamily: FONTS.regular,
+      color: CALL_COLORS.danger,
       fontSize: 13,
       marginTop: 8,
       textAlign: 'center',
@@ -898,7 +899,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
     },
     primaryWrap: { paddingHorizontal: 26, paddingVertical: 11, borderRadius: 30 },
     primary: { fontSize: 15, fontWeight: '800', letterSpacing: 3 },
-    secondary: { color: colors.accent, fontSize: 14, letterSpacing: 2, fontWeight: '600' },
+    secondary: { color: CALL_COLORS.accent, fontSize: 14, letterSpacing: 2, fontWeight: '600' },
     controls: { alignItems: 'center', paddingBottom: 46, gap: 6 },
     controlRow: {
       flexDirection: 'row',
@@ -920,18 +921,18 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
     },
     cyberPillMint: {
       borderColor: brand.mintEdge,
-      backgroundColor: 'rgba(0, 255, 163, 0.08)',
+      backgroundColor: withAlpha(CALL_COLORS.success, 0.12),
     },
     cyberPillCyan: {
       borderColor: brand.edge,
-      backgroundColor: 'rgba(0, 243, 255, 0.08)',
+      backgroundColor: withAlpha(CALL_COLORS.accent, 0.10),
     },
     cyberPillViolet: {
       borderColor: brand.violetEdge,
-      backgroundColor: 'rgba(217, 70, 239, 0.1)',
+      backgroundColor: withAlpha(CALL_COLORS.accent, 0.12),
     },
     pillDot: { width: 6, height: 6, borderRadius: 3, marginRight: 8 },
-    pillText: { color: colors.subtext, fontSize: 11, fontWeight: '700', letterSpacing: 1.4 },
+    pillText: { color: CALL_COLORS.subtext, fontSize: 11, fontWeight: '700', letterSpacing: 1.4 },
     coromWrap: { alignItems: 'center', paddingHorizontal: 18 },
     coromGrid: {
       flexDirection: 'row',
@@ -943,8 +944,9 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
     },
     coromCell: { width: 104, alignItems: 'center' },
     coromName: {
+      fontFamily: FONTS.regular,
       marginTop: 8,
-      color: colors.text,
+      color: CALL_COLORS.text,
       fontSize: 12,
       fontWeight: '700',
       letterSpacing: 0.4,
@@ -952,7 +954,8 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       textAlign: 'center',
     },
     duration: {
-      color: colors.text,
+      fontFamily: FONTS.regular,
+      color: CALL_COLORS.text,
       fontSize: 26,
       fontWeight: '300',
       letterSpacing: 2,
@@ -965,9 +968,9 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       paddingVertical: 12,
       borderRadius: 26,
       borderWidth: 1,
-      borderColor: 'rgba(255, 77, 109, 0.6)',
+      borderColor: withAlpha(CALL_COLORS.danger, 0.6),
     },
-    hangup: { color: colors.danger, fontSize: 14, fontWeight: '800', letterSpacing: 2 },
+    hangup: { color: CALL_COLORS.danger, fontSize: 14, fontWeight: '800', letterSpacing: 2 },
     redialWrap: {
       marginTop: 20,
       paddingHorizontal: 22,
@@ -976,10 +979,10 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       borderWidth: 1,
       borderColor: brand.mint,
 
-      backgroundColor: 'rgba(0, 255, 163, 0.08)',
+      backgroundColor: withAlpha(CALL_COLORS.success, 0.12),
     },
     redial: { color: brand.mint, fontSize: 11, fontWeight: '800', letterSpacing: 1.6 },
-    peerWhisper: { color: colors.subtext, fontSize: 11, letterSpacing: 1, marginTop: 10 },
+    peerWhisper: { color: CALL_COLORS.subtext, fontSize: 11, letterSpacing: 1, marginTop: 10 },
     inviteSheet: {
       position: 'absolute',
       top: 0,
@@ -999,12 +1002,13 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       marginBottom: 14,
     },
     inviteTitle: {
-      color: colors.accent,
+      fontFamily: FONTS.regular,
+      color: CALL_COLORS.accent,
       fontSize: 12,
       fontWeight: '800',
       letterSpacing: 2.4,
     },
-    inviteClose: { color: colors.subtext, fontSize: 20, fontWeight: '600' },
+    inviteClose: { color: CALL_COLORS.subtext, fontSize: 20, fontWeight: '600' },
     inviteSearch: {
       backgroundColor: brand.panel,
       borderWidth: 1,
@@ -1013,22 +1017,22 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       paddingHorizontal: 14,
       paddingVertical: 9,
       fontSize: 14,
-      color: colors.text,
+      color: CALL_COLORS.text,
       marginBottom: 8,
     },
     inviteList: { flex: 1 },
     inviteListContent: { paddingVertical: 6 },
     inviteRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 9, gap: 12 },
-    inviteName: { flex: 1, color: colors.text, fontSize: 15, fontWeight: '600' },
+    inviteName: { flex: 1, color: CALL_COLORS.text, fontSize: 15, fontWeight: '600' },
     inviteMark: {
       width: 26,
       textAlign: 'center',
-      color: colors.subtext,
+      color: CALL_COLORS.subtext,
       fontSize: 18,
       fontWeight: '700',
     },
     inviteMarkOn: { color: brand.mint },
-    inviteEmpty: { color: colors.subtext, fontSize: 13, textAlign: 'center', marginTop: 20 },
+    inviteEmpty: { color: CALL_COLORS.subtext, fontSize: 13, textAlign: 'center', marginTop: 20 },
     inviteCtaWrap: {
       marginTop: 10,
       paddingVertical: 13,
@@ -1073,7 +1077,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       backgroundColor: brand.mint,
     },
     miniLabel: {
-      color: colors.text,
+      color: CALL_COLORS.text,
       fontSize: 11,
       fontWeight: '800',
       letterSpacing: 1,
@@ -1086,7 +1090,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       fontVariant: ['tabular-nums'],
     },
     miniAction: {
-      color: colors.subtext,
+      color: CALL_COLORS.subtext,
       fontSize: 9,
       fontWeight: '800',
       letterSpacing: 1,
@@ -1097,5 +1101,5 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       fontWeight: '800',
       letterSpacing: 1,
     },
-    miniEnd: { color: colors.danger, fontSize: 14, fontWeight: '900' },
+    miniEnd: { color: CALL_COLORS.danger, fontSize: 14, fontWeight: '900' },
   });

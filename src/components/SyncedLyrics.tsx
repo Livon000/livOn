@@ -106,7 +106,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       color: colors.text,
       fontWeight: '800',
       opacity: 1,
-      textShadowColor: colors.glow,
+      textShadowColor: colors.glowInk,
       textShadowRadius: 8,
     },
     activeLineLarge: { fontSize: 19, lineHeight: 28 },

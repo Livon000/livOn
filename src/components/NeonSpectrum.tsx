@@ -92,9 +92,18 @@ type Props = {
   level?: number;
   /** Analyser frame counter; advances the ripple. */
   phase?: number;
+  /** Draw every bar in one colour (the reference's green waveform). */
+  mono?: string;
 };
 
-export function NeonSpectrum({ values, progress, playing = false, level = 0, phase = 0 }: Props) {
+export function NeonSpectrum({
+  values,
+  progress,
+  playing = false,
+  level = 0,
+  phase = 0,
+  mono,
+}: Props) {
   /** Float position of the play head in bar units. */
   const head = Math.max(0, Math.min(1, progress)) * BAR_COUNT;
 
@@ -112,7 +121,7 @@ export function NeonSpectrum({ values, progress, playing = false, level = 0, pha
           36,
           BAR_MIN + value * (BAR_MAX - BAR_MIN) + near * level * ripple * 12
         );
-        const color = BAR_COLORS[i];
+        const color = mono ?? BAR_COLORS[i];
         const halo = playing && near > 0.45;
         return (
           <View key={i} style={styles.barSlot}>

@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Image, StyleSheet, Text, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { signedMediaUrl, type Message } from '../api';
-import { glow, useThemeColors, useThemedStyles, type ResolvedTheme } from '../theme';
-import { backdropColors } from '../media';
+import { useThemeColors, useThemedStyles, type ResolvedTheme } from '../theme';
+import { MediaGlyph } from '../ui';
 import { mediaLabel } from '../messageText';
 
 const ABS = { position: 'absolute' as const, left: 0, right: 0, top: 0, bottom: 0 };
@@ -89,7 +89,7 @@ export default function MediaBubble({ message, mine }: Props) {
     return { width: w, height: Math.max(150, Math.min(300, Math.round(w * ratio))) };
   }, [message.mediaWidth, message.mediaHeight]);
 
-  const gradient = backdropColors(message.backdrop);
+  const gradient = [colors.incoming, colors.panel];
 
   if (consumed) {
     return (
@@ -151,13 +151,19 @@ export default function MediaBubble({ message, mine }: Props) {
           <View style={styles.placeholder}>
             {isVideo && !message.mediaThumbPath && !local ? (
               <>
-                <Text style={styles.placeholderGlyph}>🎬</Text>
+                <MediaGlyph kind="video" color={colors.subtext} size={30} />
                 <Text style={styles.placeholderText}>Video</Text>
               </>
-            ) : remoteBroken ? (
+            ) : remoteBroken || (!message.mediaPath && !local) ? (
               <>
-                <Text style={styles.placeholderGlyph}>{isVideo ? '🎬' : '🖼'}</Text>
-                <Text style={styles.placeholderText}>Tap to open</Text>
+                <MediaGlyph
+                  kind={isVideo ? 'video' : 'photo'}
+                  color={colors.subtext}
+                  size={30}
+                />
+                <Text style={styles.placeholderText}>
+                  {remoteBroken ? 'Tap to open' : isVideo ? 'Video' : 'Photo'}
+                </Text>
               </>
             ) : (
               <ActivityIndicator color={colors.accent} />
@@ -223,11 +229,10 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       borderRadius: 16,
       overflow: 'hidden',
       borderWidth: 1,
-      borderColor: 'rgba(0, 229, 255, 0.22)',
-      ...glow(colors.glow, 12, 0.18),
+      borderColor: colors.border,
     },
     mediaCard: {
-      backgroundColor: '#060A12',
+      backgroundColor: colors.incoming,
       justifyContent: 'center',
     },
     media: {
@@ -379,6 +384,23 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       borderColor: 'rgba(30, 77, 107, 0.5)',
     },
     ghostGlyph: { fontSize: 20, opacity: 0.7, marginBottom: 6 },
+    // Placeholder card for opened/gone media: surface token with subtext for readability
+    ghostBackground: { backgroundColor: colors.panel, padding: 8, borderRadius: 8 },
     ghostTitle: { color: colors.subtext, fontSize: 13, fontWeight: '700' },
-    ghostHint: { color: 'rgba(107, 140, 174, 0.7)', fontSize: 11, marginTop: 3 },
+    ghostHint: { color: colors.subtext, fontSize: 11, marginTop: 3 },
+    reactionRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      marginTop: 4,
+    },
+    reactionGlyph: {
+      fontSize: 12,
+      color: colors.accent,
+      marginHorizontal: 2,
+    },
+    reactionCount: {
+      fontSize: 10,
+      color: colors.subtext,
+      marginLeft: 4,
+    },
   });

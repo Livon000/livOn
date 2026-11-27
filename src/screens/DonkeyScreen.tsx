@@ -755,7 +755,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       color: colors.accent,
       fontSize: 30,
       lineHeight: 30,
-      textShadowColor: colors.accent,
+      textShadowColor: colors.glowInk,
       textShadowRadius: 10,
     },
     headerText: { flex: 1, marginLeft: 6 },
@@ -764,7 +764,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       fontSize: 19,
       fontWeight: '800',
       letterSpacing: 4,
-      textShadowColor: colors.accent,
+      textShadowColor: colors.glowInk,
       textShadowRadius: 12,
     },
     subtitle: {
@@ -807,7 +807,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       fontSize: 38,
       fontWeight: '900',
       letterSpacing: 10,
-      textShadowColor: colors.accent,
+      textShadowColor: colors.glowInk,
       textShadowRadius: 18,
     },
     landingSub: {
@@ -939,7 +939,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       fontWeight: '900',
       letterSpacing: 9,
       marginTop: 4,
-      textShadowColor: colors.accent,
+      textShadowColor: colors.glowInk,
       textShadowRadius: 14,
     },
     lobbyMeta: {

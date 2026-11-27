@@ -2,7 +2,7 @@ import React from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { glow, useThemeColors, useThemedStyles, type ResolvedTheme, useTheme } from '../theme';
+import { glow, TYPOGRAPHY, useThemeColors, useThemedStyles, withAlpha, type ResolvedTheme, useTheme } from '../theme';
 
 type Props = {
   visible: boolean;
@@ -55,7 +55,7 @@ export default function AvatarSheet({
             <Pressable
               onPress={onCamera}
               style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-              android_ripple={{ color: 'rgba(0, 229, 255, 0.10)' }}>
+              android_ripple={{ color: withAlpha(colors.accent, 0.10) }}>
               <View style={styles.icon}>
                 <Text style={styles.glyph}>📸</Text>
               </View>
@@ -69,7 +69,7 @@ export default function AvatarSheet({
             <Pressable
               onPress={onLibrary}
               style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-              android_ripple={{ color: 'rgba(0, 229, 255, 0.10)' }}>
+              android_ripple={{ color: withAlpha(colors.accent, 0.10) }}>
               <View style={styles.icon}>
                 <Text style={styles.glyph}>🖼️</Text>
               </View>
@@ -84,7 +84,7 @@ export default function AvatarSheet({
               <Pressable
                 onPress={onRemove}
                 style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-                android_ripple={{ color: 'rgba(0, 229, 255, 0.10)' }}>
+                android_ripple={{ color: withAlpha(colors.accent, 0.10) }}>
                 <View style={[styles.icon, styles.dangerIcon]}>
                   <Text style={[styles.glyph, styles.dangerGlyph]}>✕</Text>
                 </View>
@@ -112,7 +112,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
   StyleSheet.create({
     backdrop: {
       flex: 1,
-      backgroundColor: 'rgba(2, 4, 10, 0.78)',
+      backgroundColor: withAlpha('#000000', 0.45),
       justifyContent: 'flex-end',
     },
     sheetWrap: { width: '100%' },
@@ -121,21 +121,23 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       borderTopRightRadius: 28,
       borderWidth: 1,
       borderBottomWidth: 0,
-      borderColor: 'rgba(0, 229, 255, 0.22)',
+      borderColor: colors.border,
       paddingHorizontal: 18,
       paddingTop: 10,
-      ...glow(colors.glow, 26, 0.28),
+      backgroundColor: colors.panel,
+      ...glow(colors.accent, 18, 0.18),
     },
     handle: {
       alignSelf: 'center',
       width: 42,
       height: 4,
       borderRadius: 2,
-      backgroundColor: 'rgba(107, 140, 174, 0.55)',
+      backgroundColor: colors.border,
       marginBottom: 8,
     },
     eyebrow: {
-      color: colors.accentDim,
+      ...TYPOGRAPHY.label,
+      color: colors.accent,
       fontSize: 10,
       letterSpacing: 2.4,
       fontWeight: '700',
@@ -149,46 +151,47 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       paddingHorizontal: 12,
       borderRadius: 14,
       borderWidth: 1,
-      borderColor: 'rgba(22, 36, 61, 0.9)',
-      backgroundColor: 'rgba(9, 15, 27, 0.66)',
+      borderColor: colors.border,
+      backgroundColor: colors.panelAlt,
       marginBottom: 6,
     },
-    rowPressed: { backgroundColor: 'rgba(0, 229, 255, 0.06)' },
+    rowPressed: { backgroundColor: withAlpha(colors.accent, 0.08) },
     icon: {
       width: 32,
       height: 32,
       borderRadius: 12,
       alignItems: 'center',
       justifyContent: 'center',
-      backgroundColor: 'rgba(0, 229, 255, 0.08)',
+      backgroundColor: withAlpha(colors.accent, 0.10),
       borderWidth: 1,
-      borderColor: 'rgba(0, 229, 255, 0.22)',
+      borderColor: colors.border,
       marginRight: 12,
     },
     glyph: { fontSize: 17, color: colors.accent },
     body: { flex: 1 },
-    label: { color: colors.text, fontSize: 15, fontWeight: '600' },
-    hint: { color: colors.subtext, fontSize: 11.5, marginTop: 2 },
+    label: { ...TYPOGRAPHY.rowTitle, color: colors.text },
+    hint: { ...TYPOGRAPHY.caption, fontSize: 11.5, color: colors.subtext, marginTop: 2 },
     chevron: { color: colors.subtext, fontSize: 22, marginLeft: 2 },
     cancel: {
       marginTop: 4,
       height: 44,
       borderRadius: 14,
       borderWidth: 1,
-      borderColor: 'rgba(22, 36, 61, 0.9)',
+      borderColor: colors.border,
       alignItems: 'center',
       justifyContent: 'center',
     },
-    cancelPressed: { backgroundColor: 'rgba(0, 229, 255, 0.06)' },
+    cancelPressed: { backgroundColor: withAlpha(colors.accent, 0.08) },
     cancelText: {
+      ...TYPOGRAPHY.label,
       color: colors.subtext,
       fontSize: 12,
       fontWeight: '800',
       letterSpacing: 2,
     },
     dangerIcon: {
-      backgroundColor: 'rgba(255, 90, 128, 0.08)',
-      borderColor: 'rgba(255, 90, 128, 0.3)',
+      backgroundColor: withAlpha(colors.danger, 0.10),
+      borderColor: withAlpha(colors.danger, 0.35),
     },
     dangerGlyph: { color: colors.danger },
   });

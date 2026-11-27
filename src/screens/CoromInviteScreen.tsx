@@ -370,7 +370,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       fontSize: 19,
       fontWeight: '800',
       letterSpacing: 2.4,
-      textShadowColor: colors.accent,
+      textShadowColor: colors.glowInk,
       textShadowRadius: 12,
     },
     headerSub: { color: colors.subtext, fontSize: 10.5, letterSpacing: 0.6, marginTop: 2 },
@@ -479,7 +479,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       marginTop: 8,
     },
 
-    errorText: { color: '#ff9db0', fontSize: 12.5, textAlign: 'center', marginTop: 14 },
+    errorText: { color: colors.danger, fontSize: 12.5, textAlign: 'center', marginTop: 14 },
 
     section: {
       color: colors.subtext,

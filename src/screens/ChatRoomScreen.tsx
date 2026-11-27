@@ -33,19 +33,20 @@ import MediaBubble from '../components/MediaBubble';
 import { CoromAvatar } from '../components/CoromAvatar';
 import MediaSheet from '../components/MediaSheet';
 import MediaComposer from '../components/MediaComposer';
-import ShimmerSheen from '../components/ShimmerSheen';
 import ChatEffect from '../components/ChatEffect';
 import { mergeMessage, sameMessage } from '../messageReconcile';
 import { haptic } from '../haptics';
 import {
   formatDayDivider,
   formatTime,
+  FONTS,
   fontFamilyFor,
   glow,
   mix,
   useTheme,
   useThemeColors,
   useThemedStyles,
+  withAlpha,
   type ResolvedTheme,
 } from '../theme';
 import { markRead, sendTyping, subscribeToChat, subscribeToTyping } from '../socket';
@@ -61,6 +62,7 @@ import {
   type PickedMedia,
 } from '../media';
 import { mediaLabel } from '../messageText';
+import { recordingEndDecision } from '../voiceGesture';
 import {
   cancelRecording,
   deleteRecording,
@@ -124,6 +126,8 @@ type MessageRowProps = {
   item: Message;
   previous: Message | undefined;
   mine: boolean;
+  sender: User | null;
+  showAvatar: boolean;
   animate: boolean;
   senderName: string | null;
   onMediaPress: (item: Message) => void;
@@ -142,6 +146,8 @@ const MessageRow = React.memo(function MessageRowContent({
   item,
   previous,
   mine,
+  sender,
+  showAvatar,
   animate,
   senderName,
   onMediaPress,
@@ -152,8 +158,9 @@ const MessageRow = React.memo(function MessageRowContent({
   onRetrySend,
 }: MessageRowProps) {
   const { gradients, chat } = useTheme();
+  const colors = useThemeColors();
   const styles = useThemedStyles(makeStyles);
-  const messageFont = fontFamilyFor(chat.font);
+  const messageFont = fontFamilyFor(chat.font) ?? FONTS.regular;
   const bubbleRadius = chat.bubbleRadius;
   const bubbleTail = Math.max(2, Math.min(8, Math.round(bubbleRadius * 0.22)));
   const showDivider =
@@ -162,16 +169,30 @@ const MessageRow = React.memo(function MessageRowContent({
   const deleted = !!item.deletedAt;
   const media = item.kind === 'image' || item.kind === 'video';
 
+  // One colour: the fill is flat by design, no diagonal band across the bubble.
+  const bubbleFill = deleted
+    ? gradients.bubbleDeleted[0]
+    : item.kind === 'voice' || media
+    ? colors.incoming
+    : mine
+    ? colors.outgoing
+    : colors.incoming;
+
   return (
     <>
       {showDivider ? (
         <View style={styles.dividerWrap}>
-          <View style={styles.divider}>
-            <Text style={styles.dividerText}>{formatDayDivider(item.createdAt)}</Text>
-          </View>
+          <View style={styles.dividerLine} />
+          <Text style={styles.dividerText}>{formatDayDivider(item.createdAt)}</Text>
+          <View style={styles.dividerLine} />
         </View>
       ) : null}
       <View style={[styles.bubbleRow, mine ? styles.rowRight : styles.rowLeft]}>
+        {!mine && showAvatar ? (
+          <View style={styles.avatarSlot}>
+            <Avatar user={sender} size={28} />
+          </View>
+        ) : null}
         <Pressable
           onPress={
             media
@@ -183,19 +204,9 @@ const MessageRow = React.memo(function MessageRowContent({
           onLongPress={() => onLongPress(item)}
           delayLongPress={320}
           style={({ pressed }) => [styles.bubblePress, pressed && styles.bubblePressed]}>
-          <LinearGradient
-            colors={
-              deleted
-                ? gradients.bubbleDeleted
-                : item.kind === 'voice' || media
-                ? gradients.voiceGlass
-                : mine
-                ? gradients.bubbleMine
-                : gradients.bubbleTheirs
-            }
-            start={{ x: 0, y: 0 }}
-            end={{ x: 0, y: 1 }}
+          <View
             style={[
+              { backgroundColor: bubbleFill },
               styles.bubble,
               { borderRadius: bubbleRadius },
               mine
@@ -248,9 +259,13 @@ const MessageRow = React.memo(function MessageRowContent({
                 )
               ) : null}
             </View>
-            {!deleted && item.kind === 'text' ? <ShimmerSheen mine={mine} seed={item.id} /> : null}
-          </LinearGradient>
+          </View>
         </Pressable>
+        {mine && showAvatar ? (
+          <View style={styles.avatarSlot}>
+            <Avatar user={sender} size={28} />
+          </View>
+        ) : null}
       </View>
     </>
   );
@@ -578,11 +593,14 @@ export default function ChatRoomScreen({ route, navigation }: any) {
   };
 
   /** Re-queue a message the outbox gave up on. */
-  const retrySend = (message: Message) => {
-    haptic('light');
-    queueSend(chatId, { ...message, pending: true, failed: false });
-    flushOutbox().catch(() => {});
-  };
+  const retrySend = useCallback(
+    (message: Message) => {
+      haptic('light');
+      queueSend(chatId, { ...message, pending: true, failed: false });
+      flushOutbox().catch(() => {});
+    },
+    [chatId, queueSend, flushOutbox]
+  );
 
   // ---------------------------------------------------------------- voice notes
 
@@ -869,7 +887,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
 
     try {
       const tombstone = await api.deleteMessageForEveryone(target);
-      applyUpdate(chatId, tombstone);
+      if (tombstone) applyUpdate(chatId, tombstone);
     } catch (e) {
       Alert.alert('Could not delete', e instanceof ApiError ? e.message : 'Try again');
     }
@@ -880,7 +898,8 @@ export default function ChatRoomScreen({ route, navigation }: any) {
       if (!recordingRef.current) return;
       recordingRef.current = false;
 
-      const drop = cancelled || cancelRef.current;
+      const drop =
+        recordingEndDecision({ cancelled, armedCancel: cancelRef.current }) === 'discard';
       cancelRef.current = false;
       setRecording(false);
       setCancelArmed(false);
@@ -900,7 +919,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
         return;
       }
 
-      if (take.durationMs < voiceMinMs) {
+      if (recordingEndDecision({ tooShort: take.durationMs < voiceMinMs }) === 'discard') {
         deleteRecording(take.path);
         return;
       }
@@ -937,6 +956,17 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     haptic('light');
   }, [voiceMaxMs]);
 
+  // Ask for the microphone while the composer is idle. Requesting it inside
+  // the press would put the system dialog in front of the gesture and the
+  // finger would lift before recording even started.
+  useEffect(() => {
+    if (!supportsVoice) return;
+    hasMicPermission().then(granted => {
+      if (!granted) ensureMicPermission();
+    });
+    // supportsVoice is a module constant (native recorder present or not).
+  }, []);
+
   // Recorder ticks drive the timer and the level meter.
   useEffect(() => {
     if (!supportsVoice) return;
@@ -969,6 +999,9 @@ export default function ChatRoomScreen({ route, navigation }: any) {
             if (armed) haptic('light');
           }
         },
+        // A scroll view or the sheet must not steal the gesture half-way
+        // through a take: that is how recordings got cut off before.
+        onPanResponderTerminationRequest: () => false,
         onPanResponderRelease: () => {
           fingerDown.current = false;
           finishRecording(false);
@@ -1228,12 +1261,15 @@ export default function ChatRoomScreen({ route, navigation }: any) {
   const renderMessage = useCallback(
     ({ item, index }: { item: Message; index: number }) => {
       const mine = item.senderId === user?.id;
+      // Data is newest-first, so the visually older row is at index + 1.
+      const older = displayMessages[index + 1];
       return (
         <MessageRow
           item={item}
-          // Data is newest-first, so the visually older row is at index + 1.
-          previous={displayMessages[index + 1]}
+          previous={older}
           mine={mine}
+          sender={isCorom ? null : mine ? user : peer}
+          showAvatar={!isCorom && (!older || older.senderId !== item.senderId)}
           animate={!mine && typingIds.has(item.id)}
           senderName={
             isCorom && !mine ? memberNames.get(item.senderId) || 'Member' : null
@@ -1256,8 +1292,10 @@ export default function ChatRoomScreen({ route, navigation }: any) {
       openMessageMedia,
       retryVoice,
       retryKaraoke,
+      retrySend,
+      peer,
       typingIds,
-      user?.id,
+      user,
     ]
   );
 
@@ -1304,8 +1342,11 @@ export default function ChatRoomScreen({ route, navigation }: any) {
         start={{ x: 0, y: 0 }}
         end={{ x: 0, y: 1 }}
         style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.back}>
-          <Text style={styles.backText}>‹</Text>
+        <TouchableOpacity
+          onPress={() => navigation.goBack()}
+          style={styles.backPill}
+          accessibilityLabel="Back">
+          <Text style={styles.backGlyph}>‹</Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={styles.headerBody}
@@ -1322,57 +1363,71 @@ export default function ChatRoomScreen({ route, navigation }: any) {
             }
           }}>
           {isCorom ? (
-            <CoromAvatar name={title} size={38} uri={chatInfo?.avatarUrl} />
+            <CoromAvatar name={title} size={42} uri={chatInfo?.avatarUrl} />
           ) : (
-            <Avatar user={peer} size={38} />
+            <Avatar user={peer} size={42} />
           )}
           <View style={styles.headerText}>
             <Text style={styles.headerTitle} numberOfLines={1}>
               {title}
             </Text>
             {isTyping ? (
-              <Text style={styles.headerSub}>typing…</Text>
-            ) : (
+              <Text style={styles.headerSubTyping}>typing…</Text>
+            ) : isCorom ? (
               <Text style={styles.headerSub} numberOfLines={1}>
-                {isCorom
-                  ? memberCount > 0
-                    ? `${memberCount} member${memberCount === 1 ? '' : 's'} · invite only`
-                    : 'private corom · invite only'
-                  : peer?.about}
+                {memberCount > 0
+                  ? `${memberCount} member${memberCount === 1 ? '' : 's'}`
+                  : 'private corom'}
               </Text>
-            )}
+            ) : peer?.about ? (
+              <Text style={styles.headerSub} numberOfLines={1}>
+                {peer.about}
+              </Text>
+            ) : null}
           </View>
-          {isCorom ? <Text style={styles.headerQr}>▣</Text> : null}
         </TouchableOpacity>
         <TouchableOpacity
           onPress={() => {
             haptic('medium');
             navigation.navigate('Donkey', { chatId, chatName: title });
           }}
-          activeOpacity={0.7}
-          hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}>
+          style={styles.gameButton}
+          accessibilityLabel="Play Donkey"
+          activeOpacity={0.7}>
           <Text style={styles.gameGlyph}>♣</Text>
         </TouchableOpacity>
-        {isCorom && callMembers.length > 0 ? (
-          <TouchableOpacity
-            onPress={() => {
-              haptic('medium');
-              startCoromCall(chatId, title, callMembers);
-            }}
-            activeOpacity={0.7}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 6 }}>
-            <Text style={styles.callGlyph}>◈</Text>
-          </TouchableOpacity>
-        ) : !isCorom && peer?.id ? (
-          <TouchableOpacity
-            onPress={() => {
-              haptic('medium');
-              startCall({ id: peer.id, name: title }, chatId);
-            }}
-            activeOpacity={0.7}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 6 }}>
-            <Text style={styles.callGlyph}>◈</Text>
-          </TouchableOpacity>
+        {(isCorom && callMembers.length > 0) || (!isCorom && peer?.id) ? (
+          <View style={styles.callPill}>
+            <TouchableOpacity
+              onPress={() => {
+                haptic('medium');
+                if (isCorom && callMembers.length > 0) {
+                  startCoromCall(chatId, title, callMembers);
+                } else if (!isCorom && peer?.id) {
+                  startCall({ id: peer.id, name: title }, chatId);
+                }
+              }}
+              accessibilityLabel="Video call"
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}>
+              <Text style={styles.callGlyph}>▷</Text>
+            </TouchableOpacity>
+            <View style={styles.callDivider} />
+            <TouchableOpacity
+              onPress={() => {
+                haptic('medium');
+                if (isCorom && callMembers.length > 0) {
+                  startCoromCall(chatId, title, callMembers);
+                } else if (!isCorom && peer?.id) {
+                  startCall({ id: peer.id, name: title }, chatId);
+                }
+              }}
+              accessibilityLabel="Voice call"
+              activeOpacity={0.7}
+              hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}>
+              <Text style={styles.callGlyph}>◈</Text>
+            </TouchableOpacity>
+          </View>
         ) : null}
       </LinearGradient>
 
@@ -1413,7 +1468,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           locations={[0, 0.55, 1]}
           start={{ x: 0, y: 0 }}
           end={{ x: 0, y: 1 }}
-          style={[styles.composer, { paddingBottom: 10 + bottomInset }]}
+          style={[styles.composer, { paddingBottom: 12 + Math.max(bottomInset, 16) }]}
           pointerEvents="box-none">
           {supportsMedia && !recording && (
             <TouchableOpacity
@@ -1423,23 +1478,45 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                 Keyboard.dismiss();
                 setMediaSheet(true);
               }}
-              activeOpacity={0.75}>
+              accessibilityLabel="Add attachment"
+              activeOpacity={0.8}>
               <Text style={styles.attachGlyph}>+</Text>
             </TouchableOpacity>
           )}
-          <TextInput
-            style={styles.input}
-            value={draft}
-            onChangeText={onDraftChange}
-            onFocus={() => {
-              stickToBottom.current = true;
-              setTimeout(scrollToLatest, 300);
-            }}
-            placeholder={recording ? 'Recording voice note...' : 'Message'}
-            placeholderTextColor={colors.subtext}
-            editable={!recording}
-            multiline
-          />
+          <View style={styles.inputWrap}>
+            <TextInput
+              style={styles.input}
+              value={draft}
+              onChangeText={onDraftChange}
+              onFocus={() => {
+                stickToBottom.current = true;
+                setTimeout(scrollToLatest, 300);
+              }}
+              placeholder={recording ? 'Recording voice note...' : 'Type here..'}
+              placeholderTextColor={colors.subtext}
+              editable={!recording}
+              multiline
+            />
+            {supportsMedia && !recording ? (
+              <TouchableOpacity
+                style={styles.inputIcon}
+                onPress={() => {
+                  haptic('light');
+                  Keyboard.dismiss();
+                  setMediaSheet(true);
+                }}
+                accessibilityLabel="Stickers and emoji"
+                activeOpacity={0.7}>
+                <View style={styles.smiley}>
+                  <View style={styles.smileyEyes}>
+                    <View style={styles.smileyEye} />
+                    <View style={styles.smileyEye} />
+                  </View>
+                  <View style={styles.smileyMouth} />
+                </View>
+              </TouchableOpacity>
+            ) : null}
+          </View>
           {draft.trim() ? (
             <TouchableOpacity
               style={[styles.sendWrap, sendPressed && styles.sendWrapHot]}
@@ -1453,48 +1530,51 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                   start={{ x: 0, y: 0 }}
                   end={{ x: 1, y: 1 }}
                   style={styles.send}>
-                  <Animated.View
-                    style={[
-                      styles.chevrons,
-                      { transform: [{ translateX: chevronShift }, { scaleX: 1.25 }] },
-                    ]}>
-                    <Text style={[styles.chevron, styles.chevronTrail]}>›</Text>
-                    <Text style={[styles.chevron, styles.chevronMid]}>›</Text>
-                    <Text style={styles.chevron}>›</Text>
-                  </Animated.View>
+                  <Text style={styles.sendGlyph}>↑</Text>
                 </LinearGradient>
               </Animated.View>
             </TouchableOpacity>
           ) : (
-            <TouchableOpacity
-              style={[
-                styles.sendWrap,
-                recording && styles.micRecording,
-                !supportsVoice && styles.sendIdle,
-              ]}
-              onPress={recording ? () => finishRecording(false) : beginRecording}
-              disabled={!supportsVoice}
-              activeOpacity={0.8}>
-              <LinearGradient
-                colors={gradients.cta}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 1 }}
-                style={styles.send}>
+            <View style={[styles.actionPill, recording && styles.micRecording]}>
+              {supportsMedia ? (
+                <TouchableOpacity
+                  style={styles.actionBtn}
+                  onPress={() => {
+                    haptic('light');
+                    Keyboard.dismiss();
+                    setMediaSheet(true);
+                  }}
+                  accessibilityLabel="Camera"
+                  activeOpacity={0.8}>
+                  <View style={styles.camera}>
+                    <View style={styles.cameraLens} />
+                  </View>
+                </TouchableOpacity>
+              ) : null}
+              {/* Hold to record, slide left to cancel (the original gesture).
+                  The pan responder owns the press, so it must wrap a View, not
+                  a TouchableOpacity — onPress would fire on release as well. */}
+              <View
+                style={[styles.actionBtn, cancelArmed && styles.micArmed]}
+                {...(supportsVoice ? micGesture.panHandlers : {})}
+                accessible
+                accessibilityRole="button"
+                accessibilityLabel="Hold to record a voice note, slide left to cancel"
+                accessibilityActions={[
+                  { name: 'activate', label: recording ? 'Send voice note' : 'Start recording' },
+                ]}
+                onAccessibilityAction={event => {
+                  if (event.nativeEvent.actionName !== 'activate') return;
+                  if (recording) void finishRecording(false);
+                  else void beginRecording();
+                }}>
                 {supportsVoice ? (
-                  <MicIcon color={colors.bg} />
+                  <MicIcon color={'#FFFFFF'} />
                 ) : (
-                  <Animated.View
-                    style={[
-                      styles.chevrons,
-                      { transform: [{ translateX: chevronShift }, { scaleX: 1.25 }] },
-                    ]}>
-                    <Text style={[styles.chevron, styles.chevronTrail]}>›</Text>
-                    <Text style={[styles.chevron, styles.chevronMid]}>›</Text>
-                    <Text style={styles.chevron}>›</Text>
-                  </Animated.View>
+                  <Text style={styles.actionGlyph}>◈</Text>
                 )}
-              </LinearGradient>
-            </TouchableOpacity>
+              </View>
+            </View>
           )}
         </LinearGradient>
       </KeyboardAvoidingView>
@@ -1554,11 +1634,10 @@ export default function ChatRoomScreen({ route, navigation }: any) {
         mine={actionTarget?.senderId === user?.id}
         deleted={!!actionTarget?.deletedAt}
         canForward={!!actionTarget}
-        messageId={actionTarget?.id}
         onClose={closeActions}
         onDeleteForMe={deleteForMe}
         onDeleteForEveryone={deleteForEveryone}
-        onForward={(messageId: string, targetChatId: string) => {
+        onForward={() => {
           // Open a picker for target chat
           const chatIds = Object.keys(navigation?.state?.routes ?? {}).filter(
             route => route !== 'ChatRoomScreen'
@@ -1591,40 +1670,58 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
     header: {
       flexDirection: 'row',
       alignItems: 'center',
-      paddingVertical: 8,
-      paddingRight: 14,
+      paddingVertical: 10,
       borderBottomWidth: 1,
-      borderBottomColor: 'rgba(0, 229, 255, 0.32)',
-      ...glow(colors.glow, 14, 0.28),
+      borderBottomColor: colors.border,
+      backgroundColor: colors.bg,
     },
-    back: { paddingHorizontal: 12, paddingVertical: 6 },
-    backText: { color: colors.accent, fontSize: 30, lineHeight: 30, textShadowColor: colors.accent, textShadowRadius: 10 },
-    headerBody: { flex: 1, flexDirection: 'row', alignItems: 'center' },
+    backPill: {
+      width: 44,
+      height: 44,
+      borderRadius: 22,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.bg,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginLeft: 12,
+    },
+    backGlyph: { color: colors.text, fontSize: 26, lineHeight: 30, marginTop: -2 },
+    headerBody: { flex: 1, flexDirection: 'row', alignItems: 'center', marginLeft: 10 },
     headerText: { marginLeft: 10, flex: 1 },
-    headerTitle: { color: colors.text, fontSize: 17, fontWeight: '700', letterSpacing: 0.3 },
-    headerSub: { color: colors.accent, fontSize: 12, marginTop: 1, letterSpacing: 0.5 },
-    headerQr: { color: colors.accent, fontSize: 18, marginLeft: 10, opacity: 0.75 },
-    callGlyph: {
-      color: colors.accent,
-      fontSize: 22,
-      paddingHorizontal: 4,
-      textShadowColor: colors.accent,
-      textShadowRadius: 10,
+    headerTitle: { color: colors.text, fontSize: 17, fontWeight: '700', letterSpacing: 0.1 },
+    headerSub: { color: colors.subtext, fontSize: 12, marginTop: 1 },
+    headerSubTyping: { color: colors.warning, fontSize: 12, marginTop: 1, fontStyle: 'italic' },
+    gameButton: {
+      width: 40,
+      height: 40,
+      borderRadius: 20,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginRight: 8,
     },
-    gameGlyph: {
-      color: colors.accent,
-      fontSize: 18,
-      paddingHorizontal: 4,
-      opacity: 0.85,
-      textShadowColor: colors.accent,
-      textShadowRadius: 10,
+    gameGlyph: { color: colors.subtext, fontSize: 16 },
+    callPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      height: 40,
+      borderRadius: 20,
+      borderWidth: 1.5,
+      borderColor: colors.success,
+      paddingHorizontal: 2,
+      marginRight: 14,
     },
+    callGlyph: { color: colors.success, fontSize: 16, paddingHorizontal: 8 },
+    callDivider: { width: 1, height: 18, backgroundColor: colors.border },
     listContent: {
       flexGrow: 1,
       paddingVertical: 10,
       paddingHorizontal: 8,
     },
-    bubbleRow: { flexDirection: 'row', marginVertical: 3 },
+    bubbleRow: { flexDirection: 'row', marginVertical: 2, alignItems: 'flex-end' },
+    avatarSlot: { marginHorizontal: 6, marginBottom: 2 },
     rowLeft: { justifyContent: 'flex-start' },
     rowRight: { justifyContent: 'flex-end' },
     bubblePress: { maxWidth: '80%' },
@@ -1638,13 +1735,12 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       borderWidth: 1,
     },
     bubbleMine: {
-      borderColor: 'rgba(0, 229, 255, 0.45)',
-      borderTopRightRadius: 3,
-      ...glow(colors.glow, 10, 0.35),
+      borderColor: colors.border,
+      borderTopRightRadius: 6,
     },
     bubbleTheirs: {
       borderColor: colors.borderGlow,
-      borderTopLeftRadius: 3,
+      borderTopLeftRadius: 6,
     },
     bubbleText: { fontSize: 16, color: colors.text, lineHeight: 22, letterSpacing: 0.2 },
     senderName: {
@@ -1664,8 +1760,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       paddingHorizontal: 8,
       paddingTop: 6,
       paddingBottom: 4,
-      borderColor: 'rgba(0, 229, 255, 0.34)',
-      ...glow(colors.glow, 12, 0.3),
+      borderColor: colors.borderGlow,
     },
     bubbleTombstone: {
       borderColor: 'rgba(30, 45, 66, 0.85)',
@@ -1680,22 +1775,32 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       fontStyle: 'italic',
       letterSpacing: 0.2,
     },
-    meta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', marginTop: 3 },
-    metaTime: { fontSize: 11, color: colors.subtext },
-    tick: { fontSize: 11, color: colors.subtext, marginLeft: 4 },
-    tickRead: { color: colors.accent, textShadowColor: colors.accent, textShadowRadius: 6 },
+    // Reference: time bottom-left inside the bubble, receipt bottom-right.
+    meta: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      alignSelf: 'stretch',
+      marginTop: 4,
+    },
+    metaTime: { fontSize: 10.5, color: colors.subtext, opacity: 0.9 },
+    tick: { fontSize: 11, color: colors.subtext },
+    tickRead: { color: colors.accent },
     tickFailed: { color: colors.danger, opacity: 0.95 },
     tickDeleted: { color: colors.subtext, opacity: 0.7 },
-    dividerWrap: { alignItems: 'center', marginVertical: 10 },
-    divider: {
-      backgroundColor: colors.panelAlt,
-      borderWidth: 1,
-      borderColor: colors.borderGlow,
-      paddingHorizontal: 12,
-      paddingVertical: 4,
-      borderRadius: 8,
+    dividerWrap: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      marginVertical: 16,
+      paddingHorizontal: 8,
     },
-    dividerText: { color: colors.accent, fontSize: 10, fontWeight: '700', letterSpacing: 2 },
+    dividerLine: { flex: 1, height: 1, backgroundColor: colors.border },
+    dividerText: {
+      color: colors.subtext,
+      fontSize: 11.5,
+      fontWeight: '600',
+      paddingHorizontal: 12,
+    },
     composer: {
       position: 'absolute',
       left: 0,
@@ -1703,24 +1808,57 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       bottom: 0,
       flexDirection: 'row',
       alignItems: 'flex-end',
-      paddingHorizontal: 8,
-      paddingTop: 18,
+      paddingHorizontal: 12,
+      paddingTop: 16,
+    },
+    inputWrap: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'flex-end',
+      backgroundColor: colors.panel,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: 22,
+      paddingLeft: 14,
+      paddingRight: 4,
     },
     input: {
       flex: 1,
-      backgroundColor: 'rgba(19, 30, 51, 0.72)',
-      borderWidth: 1,
-      borderColor: 'rgba(0, 229, 255, 0.28)',
-      borderRadius: 22,
-      paddingHorizontal: 16,
       paddingTop: 10,
       paddingBottom: 10,
       maxHeight: 120,
-      fontSize: 16,
+      fontSize: 15.5,
       color: colors.text,
     },
-    sendWrap: { marginLeft: 8, borderRadius: 23, ...glow(colors.accent, 14, 0.8) },
-    sendWrapHot: { ...glow(colors.accent, 20, 1) },
+    inputIcon: { width: 36, height: 42, alignItems: 'center', justifyContent: 'center' },
+    inputIconGlyph: { fontSize: 18, color: colors.subtext },
+    smiley: {
+      width: 20,
+      height: 20,
+      borderRadius: 10,
+      borderWidth: 1.5,
+      borderColor: colors.subtext,
+      alignItems: 'center',
+    },
+    smileyEyes: { flexDirection: 'row', marginTop: 4 },
+    smileyEye: {
+      width: 2,
+      height: 2,
+      borderRadius: 1,
+      backgroundColor: colors.subtext,
+      marginHorizontal: 2,
+    },
+    smileyMouth: {
+      width: 8,
+      height: 4,
+      marginTop: 2,
+      borderBottomWidth: 1.5,
+      borderColor: colors.subtext,
+      borderBottomLeftRadius: 4,
+      borderBottomRightRadius: 4,
+    },
+    sendWrap: { marginLeft: 8, borderRadius: 23, ...glow(colors.success, 12, 0.4) },
+    sendWrapHot: { ...glow(colors.success, 18, 0.7) },
     send: {
       width: 46,
       height: 46,
@@ -1728,23 +1866,48 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       alignItems: 'center',
       justifyContent: 'center',
     },
-    micRecording: { ...glow(colors.danger, 20, 0.9) },
+    sendGlyph: { color: '#FFFFFF', fontSize: 22, fontWeight: '800', marginTop: -2 },
+    micRecording: { ...glow(colors.danger, 18, 0.8) },
     attach: {
       width: 44,
       height: 44,
       borderRadius: 22,
-      marginRight: 7,
+      marginRight: 8,
       alignItems: 'center',
       justifyContent: 'center',
-      borderWidth: 1,
-      borderColor: 'rgba(0, 229, 255, 0.34)',
-      backgroundColor: 'rgba(19, 30, 51, 0.72)',
+      backgroundColor: colors.success,
     },
-    attachGlyph: {
-      color: colors.accent,
-      fontSize: 26,
-      fontWeight: '300',
-      marginTop: -3,
+    attachGlyph: { color: '#FFFFFF', fontSize: 26, fontWeight: '300', marginTop: -3 },
+    actionPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      height: 46,
+      borderRadius: 23,
+      marginLeft: 8,
+      paddingHorizontal: 4,
+      backgroundColor: colors.success,
+    },
+    actionBtn: { width: 34, height: 42, alignItems: 'center', justifyContent: 'center' },
+    actionGlyph: { color: '#FFFFFF', fontSize: 16 },
+    micArmed: {
+      backgroundColor: withAlpha(colors.danger, 0.35),
+      borderRadius: 22,
+    },
+    camera: {
+      width: 20,
+      height: 14,
+      borderRadius: 3,
+      borderWidth: 1.6,
+      borderColor: '#FFFFFF',
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    cameraLens: {
+      width: 6,
+      height: 6,
+      borderRadius: 3,
+      borderWidth: 1.6,
+      borderColor: '#FFFFFF',
     },
     sendIdle: { opacity: 0.28, shadowOpacity: 0, elevation: 0 },
     mic: { width: 16, height: 21, alignItems: 'center' },

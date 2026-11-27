@@ -1,19 +1,21 @@
-/**
+/** 
  * Theme entry point.
- *
+ * 
  * `ThemeProvider` loads the saved theme, `useTheme()` returns the resolved
  * theme, and `useThemedStyles()` rebuilds a screen's StyleSheet whenever the
- * tokens change. The legacy static exports (`colors`, `gradients`, `brand`,
- * `glow`) stay for code that has not been migrated yet and always describe the
- * default Midnight palette.
+ * tokens change. The legacy static exports stay for code that has not been
+ * migrated yet; they always describe the **currently active** preset.
  */
 import React from 'react';
-import { PRESETS, MIDNIGHT_COLORS, MIDNIGHT_GRADIENTS } from './palette';
+import { Appearance } from 'react-native';
+import { PRESETS } from './palette';
 import type { ResolvedTheme } from './store';
 import { useThemeStore } from './store';
 
 export * from './palette';
-export type { ResolvedTheme, ThemePatch } from './store';
+export * from './typography';
+export type { AppearanceChoice, ResolvedTheme, ThemePatch } from './store';
+export { CALL_COLORS } from './callTokens';
 export {
   applyThemePatch,
   getTheme,
@@ -23,7 +25,7 @@ export {
   useThemeStore,
 } from './store';
 
-/* ------------------------------------------------------------------ *
+/* ------------------------------------------------------------------ *'
  * Hooks
  * ------------------------------------------------------------------ */
 
@@ -32,6 +34,17 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     hydrate();
   }, [hydrate]);
+
+  // While the user is on "System", a change in the OS appearance repaints the
+  // app immediately instead of waiting for the next cold start.
+  React.useEffect(() => {
+    const sub = Appearance.addChangeListener(() => {
+      const state = useThemeStore.getState();
+      if (state.appearance === 'system') state.setAppearance('system');
+    });
+    return () => sub.remove();
+  }, []);
+
   return <>{children}</>;
 }
 
@@ -45,8 +58,7 @@ export function useThemeColors(): ResolvedTheme['colors'] {
   return useThemeStore(state => state.theme.colors);
 }
 
-/**
- * Build a StyleSheet from the live theme.
+/** Build a StyleSheet from the live theme.
  *
  * The factory must be defined at module scope (a stable reference) so the memo
  * can skip rebuilding on unrelated re-renders:
@@ -59,20 +71,19 @@ export function useThemedStyles<T>(factory: (theme: ResolvedTheme) => T): T {
   return React.useMemo(() => factory(theme), [factory, theme]);
 }
 
-/* ------------------------------------------------------------------ *
+/* ------------------------------------------------------------------ *'
  * Static defaults (legacy)
  * ------------------------------------------------------------------ */
 
 /** Default palette. Prefer `useThemeColors()` inside components. */
-export const colors = MIDNIGHT_COLORS;
+export const colors = PRESETS.light.colors;
 
 /** Default gradients. Prefer `useTheme().gradients` inside components. */
-export const gradients = MIDNIGHT_GRADIENTS;
+export const gradients = PRESETS.light.gradients;
 
 /**
- * The shared brand palette — Cyber-Cyan + Obsidian Navy with a tri-colour
- * accent ramp (mint → cyan → violet). Used by the call screen's status badge,
- * waveform and pills so they read as the same material as the chat surfaces.
+ * The shared brand palette — kept for call-screen gradients; restyle via
+ * Liv AI patches or by updating these tokens in the light/dark presets.
  */
 export const brand = {
   obsidian: '#03070D',
@@ -85,9 +96,9 @@ export const brand = {
   /** 1px glowing edge used on chips and pills. */
   edge: 'rgba(0, 243, 255, 0.35)',
   edgeSoft: 'rgba(0, 243, 255, 0.18)',
-  mintEdge: 'rgba(0, 255, 163, 0.45)',
+  mintEdge: 'rgba(0, 243, 255, 0.45)',
   violetEdge: 'rgba(217, 70, 239, 0.45)',
-  /** Waveform ramp, mint → cyan → violet. */
+  /** Waveform ramp, mint -> cyan -> violet. */
   wave: ['#00FFA3', '#00FFA3', '#00F3FF', '#38BDF8', '#A855F7', '#D946EF', '#D946EF'],
 };
 
@@ -140,14 +151,14 @@ export function formatListTime(ts: number) {
 export function formatDayDivider(ts: number) {
   const d = new Date(ts);
   const today = new Date();
-  if (d.toDateString() === today.toDateString()) return 'TODAY';
+  if (d.toDateString() === today.toDateString()) return 'Today';
   const yesterday = new Date(today);
   yesterday.setDate(today.getDate() - 1);
-  if (d.toDateString() === yesterday.toDateString()) return 'YESTERDAY';
-  return d.toLocaleDateString([], { day: '2-digit', month: 'long', year: 'numeric' }).toUpperCase();
+  if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return d.toLocaleDateString([], { day: '2-digit', month: 'long', year: 'numeric' });
 }
 
 /** Reset the cached styles when the saved theme is cleared (tests, sign-out). */
 export function defaultTheme() {
-  return PRESETS.midnight;
+  return PRESETS.light;
 }

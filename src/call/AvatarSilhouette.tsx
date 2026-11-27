@@ -19,7 +19,7 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { Animated, Easing, StyleSheet, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
-import { avatarColor, glow, useThemeColors, useThemedStyles, type ResolvedTheme } from '../theme';
+import { CALL_COLORS, avatarColor, glow, useThemedStyles, type ResolvedTheme } from '../theme';
 
 type Props = {
   /** Stable per-member string — normally the user id. Picks hue + ring. */
@@ -48,7 +48,6 @@ export function AvatarSilhouette({
   showRing = true,
   style,
 }: Props) {
-  const colors = useThemeColors();
   const styles = useThemedStyles(makeStyles);
   const color = avatarColor(seed);
   const d = useMemo(() => dims(size), [size]);
@@ -357,8 +356,8 @@ function Scanlines({
   );
 }
 
-const makeStyles = ({ colors }: ResolvedTheme) =>
+const makeStyles = (_theme: ResolvedTheme) =>
   StyleSheet.create({
     aura: { position: 'absolute' },
-    dim: { position: "absolute" as const, top: 0, left: 0, right: 0, bottom: 0, backgroundColor: '#05070D' },
+    dim: { position: "absolute" as const, top: 0, left: 0, right: 0, bottom: 0, backgroundColor: CALL_COLORS.surface },
   });
