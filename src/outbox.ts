@@ -28,6 +28,8 @@ export type QueuedSend = {
   senderId: string;
   text: string;
   createdAt: number;
+  /** Message this one quotes, so a reply survives a restart. */
+  replyTo?: string | null;
   attempts: number;
 };
 
@@ -173,5 +175,6 @@ export function queuedToMessage(item: QueuedSend): Message {
     consumedAt: null,
     pending: true,
     deletedAt: null,
+    replyTo: item.replyTo ?? null,
   };
 }

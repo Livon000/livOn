@@ -55,6 +55,12 @@ class LivonAudioModule(private val reactContext: ReactApplicationContext) :
   private var playing = false
   private var preparing = false
 
+  /** Seek requested before the file finished preparing; applied in onPrepared. */
+  private var pendingSeekMs: Int? = null
+
+  /** True between onPrepared and the next stop; MediaPlayer needs it for seek. */
+  private var prepared = false
+
   /**
    * Taps the player's audio session for live output levels. Best-effort: some
    * devices refuse a Visualizer (another effect holds the session, a vendor
@@ -322,6 +328,11 @@ class LivonAudioModule(private val reactContext: ReactApplicationContext) :
             setOnPreparedListener { mp ->
               preparing = false
               playing = true
+              prepared = true
+              pendingSeekMs?.let { target ->
+                if (target > 0 && target < mp.duration) mp.seekTo(target)
+              }
+              pendingSeekMs = null
               mp.start()
               startVisualizer(mp.audioSessionId)
               emit(
@@ -394,6 +405,38 @@ class LivonAudioModule(private val reactContext: ReactApplicationContext) :
     }
   }
 
+  /**
+   * Moves the play head. Works while playing, while paused, and — queued —
+   * while the player is still preparing, so scrubbing into the middle of a
+   * fresh note lands on the right frame instead of the first one.
+   */
+  @ReactMethod
+  fun seekTo(positionMs: Double, promise: Promise) {
+    val target = positionMs.toInt().coerceAtLeast(0)
+    val p = player
+    if (p == null) {
+      promise.resolve(false)
+      return
+    }
+    if (preparing || !prepared) {
+      pendingSeekMs = target
+      promise.resolve(true)
+      return
+    }
+    try {
+      p.seekTo(target)
+      emit(
+          "onPlaybackProgress",
+          Arguments.createMap().apply {
+            putInt("positionMs", target)
+            putInt("durationMs", p.duration)
+          })
+      promise.resolve(true)
+    } catch (e: Exception) {
+      promise.reject("E_SEEK", e.message ?: "Could not seek", e)
+    }
+  }
+
   @ReactMethod
   fun stopPlayback(promise: Promise) {
     stopPlaybackInternal()
@@ -405,6 +448,8 @@ class LivonAudioModule(private val reactContext: ReactApplicationContext) :
     releaseVisualizer()
     playing = false
     preparing = false
+    prepared = false
+    pendingSeekMs = null
     player?.let { p ->
       try {
         if (p.isPlaying) p.stop()

@@ -114,6 +114,20 @@ export async function resumeAudio(): Promise<boolean> {
   return Native.resumePlayback();
 }
 
+/**
+ * Moves the play head, in ms. Safe at any point in a note's life: a seek that
+ * lands while the file is still preparing is queued by the native module, one
+ * that races the end of a note resolves quietly.
+ */
+export async function seekAudio(positionMs: number): Promise<void> {
+  if (!supportsVoice) return;
+  try {
+    await Native.seekTo(Math.max(0, Math.round(positionMs)));
+  } catch {
+    // Nothing to seek (the player was released); the bubble keeps its state.
+  }
+}
+
 export async function stopAudio(): Promise<void> {
   if (!supportsVoice) return;
   await Native.stopPlayback();

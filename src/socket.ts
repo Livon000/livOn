@@ -1,5 +1,9 @@
 import { supabase } from './supabase';
 import { decodeKaraokeText } from './karaoke';
+import { markOnline } from './netState';
+import { localFirstEnabled } from './localFlag';
+import { markChatRead } from './localDb';
+import { emitLocalChange } from './localEvents';
 import type { Message, User } from './api';
 
 let channels: any[] = [];
@@ -60,6 +64,15 @@ export function mapRow(m: any): Message {
     viewCount: m.view_count ?? 0,
     consumedAt: m.consumed_at ? new Date(m.consumed_at).getTime() : null,
     deletedAt: m.deleted_at ? new Date(m.deleted_at).getTime() : null,
+    replyTo: m.reply_to ?? null,
+    forwarded: m.forwarded === true,
+    editedAt: m.edited_at ? new Date(m.edited_at).getTime() : null,
+    // Realtime rows must carry these too: dropping them here would erase the
+    // reactions on screen every time somebody reacts.
+    reactions:
+      m.reactions && typeof m.reactions === 'object'
+        ? (m.reactions as Record<string, string>)
+        : null,
   };
 }
 
@@ -84,6 +97,16 @@ export async function sendMessage(chatId: string, toUserId: string, text: string
 }
 
 export const markRead = async (chatId: string) => {
+  // Reading is a fact about this device, so it is recorded before the request:
+  // the badge clears even when the network call fails.
+  if (localFirstEnabled()) {
+    try {
+      markChatRead(chatId, Date.now());
+      emitLocalChange(chatId);
+    } catch {
+      // The network path below still records it on the server.
+    }
+  }
   const { api } = await import('./api');
   await api.markRead(chatId);
 };
@@ -157,6 +180,13 @@ export function subscribeToChat(
   onResync?: () => void
 ) {
   let everJoined = false;
+  // Reopening a chat (fast back-and-forth, or profile -> Message while the
+  // room is still mounted) used to reuse the topic of a channel that had not
+  // finished unsubscribing, and Supabase throws on the second `.on()`.
+  const topic = `realtime:messages:${chatId}`;
+  for (const stale of supabase.getChannels()) {
+    if (stale.topic === topic) supabase.removeChannel(stale);
+  }
   const channel = supabase
     .channel(`messages:${chatId}`)
     .on(
@@ -184,6 +214,9 @@ export function subscribeToChat(
       // on CHANNEL_ERROR makes the reconnection look like a first join, which
       // is exactly the case that must refetch the missed rows.
       if (status !== 'SUBSCRIBED') return;
+      // A live channel is proof the network is back, so cached screens may
+      // refresh again even if the last request failed a moment ago.
+      markOnline();
       const reconnected = everJoined;
       everJoined = true;
       if (reconnected) onResync?.();
@@ -225,6 +258,7 @@ export function subscribeToAllMessages(
     )
     .subscribe((status: string) => {
       if (status !== 'SUBSCRIBED') return;
+      markOnline();
       const reconnected = everJoined;
       everJoined = true;
       if (reconnected) onResync?.();

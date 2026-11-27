@@ -17,8 +17,16 @@ import { MESSAGE_PAGE_SIZE } from './chatWindow';
 
 const CHATS_KEY = '@livon/chats';
 const MESSAGES_PREFIX = '@livon/messages/';
-/** Most recent messages kept per chat — same window as the network query. */
-export const MESSAGES_PER_CHAT = MESSAGE_PAGE_SIZE;
+/**
+ * Messages kept on disk per chat.
+ *
+ * Deliberately deeper than the network window (`MESSAGE_PAGE_SIZE`): the first
+ * page comes from the server, but pages the user has already scrolled back
+ * through would otherwise be thrown away, and scrolling older history offline
+ * is exactly when the cache matters most. The rendered window stays paginated —
+ * this only controls how much history survives a restart.
+ */
+export const MESSAGES_PER_CHAT = Math.max(MESSAGE_PAGE_SIZE, 300);
 
 /**
  * Strip optimistic-only fields before writing. Local preview URIs point into
@@ -58,7 +66,7 @@ export const readCachedChats = async (): Promise<ChatSummary[]> => {
   }
 };
 
-/** Keeps the newest slice only; the store list is ordered oldest → newest. */
+/** Keeps the newest slice; the store list is ordered oldest → newest. */
 export const cacheMessages = (chatId: string, messages: Message[]): void => {
   const slice = messages
     .filter(m => !m.pending && !m.failed)

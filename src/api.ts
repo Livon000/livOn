@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { readFileBase64 } from './audio';
+import { newId } from './ids';
 import { MESSAGE_PAGE_SIZE } from './chatWindow';
 import { decodeKaraokeText, encodeKaraokeText, type KaraokeBacking, type KaraokeMeta } from './karaoke';
 import {
@@ -73,6 +74,14 @@ export type Message = {
   failed?: boolean;
   /** Set once either side deleted the message for everyone. */
   deletedAt: number | null;
+  /** Message ID being replied to (null if this is a regular message). */
+  replyTo?: string | null;
+  /** Reactions: emoji -> comma-separated sender IDs who reacted. */
+  reactions?: Record<string, string> | null;
+  /** A copy of someone else's message — the bubble labels it "Forwarded". */
+  forwarded?: boolean;
+  /** When the sender last changed the text; the bubble then shows "Edited". */
+  editedAt?: number | null;
 };
 
 /** Music attached to an outgoing photo/video. */
@@ -109,6 +118,8 @@ export type ChatSummary = {
     deleted?: boolean;
     /** 0 / 1 / 2 — drives "view once" copy in the preview. */
     viewLimit?: number;
+    /** Peer's read receipt — only meaningful when this user sent the message. */
+    readAt?: number | null;
   } | null;
   unread: number;
 };
@@ -164,6 +175,14 @@ const extensionFor = (mime: string, fileName: string, fallback: string): string 
   return fallback;
 };
 
+/** One page of the cross-chat delta feed, with the cursor that follows it. */
+export type LocalDeltaPage = {
+  rows: Array<{ message: Message; updatedAt: number }>;
+  /** The row to resume after, or null when the page was empty. */
+  cursor: { updatedAt: string; id: string } | null;
+  hasMore: boolean;
+};
+
 const mapMessage = (m: any): Message => ({
   id: m.id,
   chatId: m.chat_id,
@@ -193,6 +212,13 @@ const mapMessage = (m: any): Message => ({
   viewCount: m.view_count ?? 0,
   consumedAt: m.consumed_at ? new Date(m.consumed_at).getTime() : null,
   deletedAt: m.deleted_at ? new Date(m.deleted_at).getTime() : null,
+  replyTo: m.reply_to ?? null,
+  forwarded: m.forwarded === true,
+  editedAt: m.edited_at ? new Date(m.edited_at).getTime() : null,
+  reactions:
+    m.reactions && typeof m.reactions === 'object'
+      ? (m.reactions as Record<string, string>)
+      : null,
 });
 
 /**
@@ -265,7 +291,46 @@ const hiddenMessageIds = async (chatId: string, userId: string): Promise<string[
   return (data ?? []).map(row => row.message_id as string);
 };
 
+/**
+ * Every message this user deleted for themselves, across all chats.
+ *
+ * The delta feed crosses rooms, so it cannot ask per chat; one list is filtered
+ * client-side instead. The cap keeps a pathological account from turning this
+ * into a megabyte request — past it, the per-chat loaders still hide correctly.
+ */
+const HIDDEN_LIMIT = 5_000;
+const hiddenMessageIdsForUser = async (userId: string): Promise<string[]> => {
+  const { data } = await supabase
+    .from('message_deletions')
+    .select('message_id')
+    .eq('user_id', userId)
+    .limit(HIDDEN_LIMIT);
+  return (data ?? []).map(row => row.message_id as string);
+};
+
 const idFilter = (ids: string[]) => `(${ids.join(',')})`;
+
+/**
+ * A timestamp that survives a round trip through a query string.
+ *
+ * Postgres sends `…+00:00`, and a `+` in the value is read as a space by the
+ * parser, which silently turns the cursor into an invalid timestamp. Replacing
+ * the offset with `Z` keeps the microseconds Postgres sent — rounding them away
+ * with toISOString() would put the cursor behind rows we already hold and make
+ * the same page come back until the page cap stops the sync.
+ */
+/** Epoch milliseconds from a Postgres timestamp, never NaN. */
+const timestampMs = (value: string | number | null): number => {
+  const ms = new Date(String(value ?? '')).getTime();
+  return Number.isFinite(ms) ? ms : Date.now();
+};
+
+const cursorStamp = (value: string | number | null): string => {
+  const text = String(value ?? '');
+  if (text.endsWith('+00:00')) return `${text.slice(0, -6)}Z`;
+  if (text.includes('+')) return new Date(text).toISOString();
+  return text;
+};
 
 export async function voiceUrl(path: string): Promise<string> {
   const hit = voiceUrlCache.get(path);
@@ -299,6 +364,31 @@ export const api = {
     });
     if (error) throw new ApiError(error.message, 400);
     return { url: data.url as string };
+  },
+
+  /**
+   * Dev-only email/password sign-in. Supabase treats it exactly like the Google
+   * session (onAuthStateChange fires), so the rest of the app cannot tell the
+   * difference — it exists so a build can be driven without the OAuth browser.
+   */
+  signInWithPassword: async (email: string, password: string) => {
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    });
+    if (error) throw new ApiError(error.message, 400);
+    return { userId: data.user?.id ?? null };
+  },
+
+  /** Dev-only: creates the test account, if the project allows sign-ups. */
+  signUpWithPassword: async (email: string, password: string, name?: string) => {
+    const { data, error } = await supabase.auth.signUp({
+      email: email.trim(),
+      password,
+      options: { data: name ? { full_name: name } : undefined },
+    });
+    if (error) throw new ApiError(error.message, 400);
+    return { needsConfirmation: !data.session };
   },
 
   /** Creates the `public.users` row for a freshly signed-in auth user. */
@@ -624,6 +714,8 @@ export const api = {
               kind: messageKind(lastMsg.kind),
               viewLimit: lastMsg.view_limit ?? 0,
               deleted: !!lastMsg.deleted_at,
+              // Already selected above; no extra fetch.
+              readAt: lastMsg.read_at ? new Date(lastMsg.read_at).getTime() : null,
             }
           : null,
         unread: count || 0,
@@ -774,6 +866,8 @@ export const api = {
               kind: messageKind(lastMsg.kind),
               viewLimit: lastMsg.view_limit ?? 0,
               deleted: !!lastMsg.deleted_at,
+              // Already selected above; no extra fetch.
+              readAt: lastMsg.read_at ? new Date(lastMsg.read_at).getTime() : null,
             }
           : null,
         unread: count || 0,
@@ -923,7 +1017,8 @@ export const api = {
   sendMessageWithId: async (
     chatId: string,
     text: string,
-    id: string
+    id: string,
+    replyTo?: string | null
   ): Promise<Message | null> => {
     const {
       data: { user },
@@ -937,6 +1032,7 @@ export const api = {
         chat_id: chatId,
         sender_id: user.id,
         text: text.trim(),
+        reply_to: replyTo ?? null,
       })
       .select()
       .single();
@@ -982,6 +1078,71 @@ export const api = {
     return {
       messages: messages.slice(0, MESSAGE_PAGE_SIZE),
       hasMore: messages.length > MESSAGE_PAGE_SIZE,
+    };
+  },
+
+  /**
+   * Cross-chat delta feed for the on-device cache: every row whose `updated_at`
+   * is past the cursor, oldest first.
+   *
+   * `id` is the tiebreaker, not decoration — receipts and bulk updates can give
+   * many rows the same timestamp, and a timestamp-only cursor would either skip
+   * the rest of that second or loop on it forever. The cursor always moves to
+   * the last row *returned*, including rows filtered out as "deleted for me",
+   * so a page can never stop making progress.
+   *
+   * Throws when the `updated_at` migration has not been applied yet; callers
+   * treat that as "delta sync unavailable" rather than an error to show.
+   */
+  messagesUpdatedSince: async (
+    cursor: { updatedAt: string; id: string } | null,
+    limit: number
+  ): Promise<LocalDeltaPage> => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    let query = supabase
+      .from('messages')
+      .select('*')
+      .order('updated_at', { ascending: true })
+      .order('id', { ascending: true })
+      .limit(limit + 1);
+
+    if (cursor) {
+      // toISOString() ends in Z: a `+` offset inside the filter value would be
+      // read as a space by the query string parser.
+      query = query.or(
+        `updated_at.gt.${cursor.updatedAt},and(updated_at.eq.${cursor.updatedAt},id.gt.${cursor.id})`
+      );
+    }
+
+    const { data, error } = await query;
+    if (error) throw new ApiError(error.message, 400);
+
+    const raw = data ?? [];
+    const hiddenSet = new Set(user ? await hiddenMessageIdsForUser(user.id) : []);
+    const page = raw.slice(0, limit);
+
+    const rows = page
+      .filter(row => !hiddenSet.has(row.id))
+      .map(row => ({
+        message: mapMessage(row),
+        // Milliseconds, the unit the local row stores. A row without a stamp
+        // can only be a pre-migration one, so its creation time is the honest
+        // fallback. A malformed stamp must not become NaN: that binds as NULL
+        // into a NOT NULL column and would fail the whole page's transaction,
+        // every sync, forever.
+        updatedAt: timestampMs(row.updated_at ?? row.created_at),
+      }));
+
+    const last = page[page.length - 1];
+    return {
+      rows,
+      cursor: last
+        ? { updatedAt: cursorStamp(last.updated_at ?? last.created_at), id: last.id }
+        : null,
+      hasMore: raw.length > limit,
     };
   },
 
@@ -1420,7 +1581,7 @@ export const api = {
    * Tombstone a message for both sides: text and audio are wiped, the row stays
    * so realtime UPDATE reaches the other phone and both render the placeholder.
    */
-  deleteMessageForEveryone: async (message: Message): Promise<Message> => {
+  deleteMessageForEveryone: async (message: Message): Promise<Message | null> => {
     const {
       data: { user },
     } = await supabase.auth.getUser();
@@ -1437,9 +1598,15 @@ export const api = {
       })
       .eq('id', message.id)
       .eq('sender_id', user.id)
-      .select()
-      .single();
+      .select();
     if (error) throw new ApiError(error.message, 400);
+
+    // No row back means the message is already gone server-side (deleted on
+    // another device, or a copy that no longer exists). That is not an error:
+    // asking single() for it makes PostgREST answer "cannot coerce the result
+    // to a single JSON object", which reached the user as "Could not delete".
+    const tombstone = data && data.length > 0 ? data[0] : null;
+    if (!tombstone) return null;
 
     if (message.audioPath) {
       // Best effort — the row is already a tombstone, so a failed unlink only
@@ -1449,72 +1616,134 @@ export const api = {
         .remove([message.audioPath])
         .catch(() => undefined);
     }
-    return mapMessage(data);
+    return mapMessage(tombstone);
   },
 
   /**
-   * Forward a message to another chat.
-   * Sends the message to a new chat as a copy.
-   * @param messageId - the id of the message to forward
-   * @param targetChatId - the chat to forward to
-   * @returns the forwarded message
+   * Toggle one emoji reaction on a message.
+   *
+   * Reactions cannot be written with a plain UPDATE: under RLS a message is
+   * only writable by its sender, while everyone in the chat must be able to
+   * react to everyone's messages. The database function re-checks membership
+   * and returns the resulting map, which is what both phones then render.
    */
-  forwardMessage: async (chatId: string, messageId: string, targetChatId: string) => {
+  toggleReaction: async (
+    messageId: string,
+    emoji: string
+  ): Promise<Record<string, string>> => {
+    const { data, error } = await supabase.rpc('toggle_message_reaction', {
+      p_message_id: messageId,
+      p_emoji: emoji,
+    });
+    if (error) throw new ApiError(error.message, 400);
+    return (data ?? {}) as Record<string, string>;
+  },
+
+  /**
+   * Rewrites the text of one of our own messages. `edited_at` is what lets the
+   * bubble say "Edited", and the UPDATE reaches the other side over realtime.
+   * Returns null when the row is gone or no longer ours to change.
+   */
+  editMessage: async (messageId: string, text: string): Promise<Message | null> => {
     const {
       data: { user },
     } = await supabase.auth.getUser();
     if (!user) throw new ApiError('Not authenticated', 401);
 
-    // Fetch the original message
-    const { data: original, error: fetchError } = await supabase
-      .from('messages')
-      .select('*')
-      .eq('id', messageId)
-      .single();
-    if (fetchError) throw new ApiError(fetchError.message, 400);
+    const body = text.trim();
+    if (!body) throw new ApiError('A message cannot be empty', 400);
 
-    // Prepare the forwarded message with the same structure but new chat context
-    const forwarded: Partial<Message> = {
-      chatId: targetChatId,
-      senderId: user.id,
-      // Preserve most fields from the original message
-      text: original.text,
-      kind: original.kind,
-      viewLimit: original.viewLimit,
-      // Audio/video specific fields
-      mediaPath: original.mediaPath,
-      mediaKind: original.mediaKind,
-      mediaWidth: original.mediaWidth,
-      mediaHeight: original.mediaHeight,
-      mediaDurationMs: original.mediaDurationMs,
-      mediaThumbPath: original.mediaThumbPath,
-      backdrop: original.backdrop,
-      // Music fields
-      musicPath: original.musicPath,
-      musicUrl: original.musicUrl,
-      musicTitle: original.musicTitle,
-      musicArtist: original.musicArtist,
-      musicArt: original.musicArt,
-      // Shared fields
-      viewCount: original.viewCount,
-      // State defaults
-      deliveredAt: null,
-      readAt: null,
-      pending: true,
-      progress: 0,
-      failed: false,
-      deletedAt: null,
-    };
-
-    // Insert the forwarded message
     const { data, error } = await supabase
       .from('messages')
-      .insert(forwarded)
-      .select()
-      .single();
-
+      .update({ text: body, edited_at: new Date().toISOString() })
+      .eq('id', messageId)
+      .eq('sender_id', user.id)
+      .eq('kind', 'text')
+      .is('deleted_at', null)
+      .select();
     if (error) throw new ApiError(error.message, 400);
-    return mapMessage(data);
+
+    const row = data && data.length > 0 ? data[0] : null;
+    if (!row) return null;
+    return mapMessage(row);
+  },
+
+  /**
+   * Forward a message into one or more chats, WhatsApp style: the copy is a
+   * new row owned by us and marked `forwarded`.
+   *
+   * Files are copied inside their bucket into the target chat's folder. Reusing
+   * the source path would leave voice notes and media unreadable for everyone
+   * in the target chat who is not part of the original conversation.
+   */
+  forwardMessage: async (
+    message: Message,
+    targetChatIds: string[]
+  ): Promise<{ chatId: string; message: Message }[]> => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) throw new ApiError('Not authenticated', 401);
+
+    const forwarded: { chatId: string; message: Message }[] = [];
+    for (const chatId of targetChatIds) {
+      if (chatId === message.chatId) continue;
+      const stamp = Date.now();
+
+      const copyFile = async (
+        bucket: 'voice' | 'media',
+        path: string | null
+      ): Promise<string | null> => {
+        if (!path) return null;
+        const ext = path.includes('.') ? path.split('.').pop()!.toLowerCase() : 'bin';
+        const destination = `${chatId}/fwd-${user.id}-${stamp}-${Math.random()
+          .toString(36)
+          .slice(2, 8)}.${ext}`;
+        const { error } = await supabase.storage.from(bucket).copy(path, destination);
+        if (error) throw new ApiError(error.message, 400);
+        return destination;
+      };
+
+      const audioPath = await copyFile('voice', message.audioPath);
+      const mediaPath = await copyFile('media', message.mediaPath);
+      const thumbPath = await copyFile('media', message.mediaThumbPath);
+      const musicPath = await copyFile('media', message.musicPath);
+
+      const { data, error } = await supabase
+        .from('messages')
+        .insert({
+          id: newId(),
+          chat_id: chatId,
+          sender_id: user.id,
+          text: message.text,
+          kind: message.kind,
+          forwarded: true,
+          audio_path: audioPath,
+          audio_duration_ms: message.audioDurationMs,
+          audio_waveform: message.waveform,
+          media_path: mediaPath,
+          media_kind: message.mediaKind,
+          media_thumb_path: thumbPath,
+          media_width: message.mediaWidth,
+          media_height: message.mediaHeight,
+          media_duration_ms: message.mediaDurationMs,
+          media_backdrop: message.backdrop,
+          music_path: musicPath,
+          music_url: message.musicUrl,
+          music_title: message.musicTitle,
+          music_artist: message.musicArtist,
+          music_art: message.musicArt,
+          // A forwarded view-once has to stay openable for the new recipients,
+          // so the copy arrives as an ordinary message.
+          view_limit: 0,
+          view_count: 0,
+        })
+        .select()
+        .single();
+      if (error) throw new ApiError(error.message, 400);
+      forwarded.push({ chatId, message: mapMessage(data) });
+    }
+    return forwarded;
   },
 
   markRead: async (chatId: string) => {

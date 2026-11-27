@@ -19,6 +19,60 @@ import {
   queuedToMessage,
 } from './outbox';
 import { mergeMessage, reconcileMessages } from './messageReconcile';
+import { isProbablyOffline, looksNetworkError, markOffline, markOnline } from './netState';
+import { localFirstEnabled } from './localFlag';
+import { subscribeLocalChange } from './localEvents';
+import { startConnectivityWatch, stopConnectivityWatch } from './connectivity';
+import { startLocalSync, stopLocalSync, syncNow } from './localSync';
+import {
+  clearLocalData,
+  deleteMessageRow,
+  insertLocalMessage,
+  markDelivered,
+  markMessagesRead,
+  nextRetryAt,
+  pendingMessages,
+  readMessage,
+  readMessagePage,
+  requeueMessage,
+  setMessageStatus,
+  upsertChatRow,
+  upsertServerMessage,
+  type PageCursor,
+} from './localDb';
+import { planSendFailure } from './localOutbox';
+import { messageToRow, rowToMessage } from './localMap';
+import {
+  LOCAL_PAGE_SIZE,
+  backfillLocalHistory,
+  chatRowFor,
+  fetchOlderFromServer,
+  localChatSummaries,
+  refreshChatsFromServer,
+  refreshHistoryFromServer,
+} from './localRead';
+
+/**
+ * Database writes from the store must never be able to break a send or a
+ * render: a failing disk is a diagnostic, not an error the UI reports. Callers
+ * that need to know whether the row exists use `mirrorTry`.
+ */
+const mirrorTry = (write: () => void): boolean => {
+  if (!localFirstEnabled()) return false;
+  try {
+    write();
+    return true;
+  } catch (error) {
+    // Logged unconditionally: a disk write failing is the one thing that makes
+    // the local-first path lie, so it has to be visible in a release logcat.
+    console.warn('[local-first] write failed', error);
+    return false;
+  }
+};
+
+const mirror = (write: () => void): void => {
+  mirrorTry(write);
+};
 
 /**
  * Message-history persistence is debounced per chat: the store fires many tiny
@@ -41,7 +95,13 @@ let flushingOutbox = false;
 
 /** Chats already warmed this session, so a focus-driven refresh doesn't refetch. */
 const warmedChats = new Set<string>();
-let warming = false;
+/**
+ * Warm-ups run one at a time, but a second caller is queued rather than
+ * dropped: the chat list warms on load and the app-level preloader asks again a
+ * moment later, and silently discarding one of them would leave the extra chats
+ * cold.
+ */
+let warmQueue: Promise<void> = Promise.resolve();
 
 /** Replaces a queued row's pending clock with the server copy. */
 const settleQueued = (
@@ -71,6 +131,8 @@ type ChatState = {
   loadChats: () => Promise<void>;
   ensureChat: (userId: string) => Promise<ChatSummary>;
   loadMessages: (chatId: string, older?: boolean) => Promise<void>;
+  /** Synchronous disk read for a room's first paint. No network, no await. */
+  primeThread: (chatId: string) => void;
   /** Paints a text bubble immediately and queues it for delivery. */
   queueSend: (chatId: string, msg: Message) => void;
   /** Pushes queued sends; safe to call often (no-op when the queue is empty). */
@@ -131,28 +193,194 @@ const upsertChatFromMessage = (
  * the rendered store, so warming a conversation the user has not opened cannot
  * disturb the one on screen. Shared by the 1:1 list and corom rooms.
  */
-const warmMessages = async (chatIds: string[]): Promise<void> => {
-  if (warming) return;
-  warming = true;
-  try {
+const warmMessages = (chatIds: string[]): Promise<void> => {
+  warmQueue = warmQueue.catch(() => {}).then(async () => {
     for (const chatId of chatIds) {
       if (warmedChats.has(chatId)) continue;
-      warmedChats.add(chatId);
       // Already in memory: the cache will be written by the open screen.
-      if ((useChatStore.getState().messages[chatId] ?? []).length > 0) continue;
+      if ((useChatStore.getState().messages[chatId] ?? []).length > 0) {
+        warmedChats.add(chatId);
+        continue;
+      }
+      // Offline: every remaining fetch would fail the same way. The cache on
+      // disk stays as it is and the next launch or reconnect warms it.
+      if (isProbablyOffline()) return;
+      warmedChats.add(chatId);
       try {
         const { messages } = await api.messages(chatId);
+        markOnline();
         if (messages.length > 0 && (useChatStore.getState().messages[chatId] ?? []).length === 0) {
           cacheMessages(chatId, messages);
         }
-      } catch {
+      } catch (e) {
         // Offline or a slow query: the next launch tries again.
         warmedChats.delete(chatId);
+        if (looksNetworkError(e)) {
+          markOffline();
+          return;
+        }
       }
     }
-  } finally {
-    warming = false;
+  });
+  return warmQueue;
+};
+
+// ------------------------------------------------------------ local-first path
+
+/**
+ * Paints a room straight from SQLite. Synchronous on purpose: this runs inside
+ * the mount effect, so the first frame already has messages in it and no
+ * loading state is ever shown.
+ *
+ * Returns how many rows came back, so the caller can tell "the disk has nothing
+ * older" from "the disk has nothing yet".
+ */
+const paintLocalPage = (chatId: string, older: boolean): number => {
+  let before: PageCursor | undefined;
+  if (older) {
+    const oldest = (useChatStore.getState().messages[chatId] ?? [])[0];
+    if (!oldest) return 0;
+    // (created_at, id) — two rows can share a millisecond.
+    before = { createdAt: oldest.createdAt, localId: oldest.id };
   }
+  const page = readMessagePage(chatId, before, LOCAL_PAGE_SIZE);
+  if (page.messages.length === 0) return 0;
+
+  // The store holds history oldest → newest; the query returns newest first.
+  const incoming = page.messages.slice().reverse().map(rowToMessage);
+  useChatStore.setState(state => {
+    const existing = state.messages[chatId] ?? [];
+    const next = reconcileMessages(
+      existing,
+      incoming,
+      older ? { older: true } : { hasMore: page.hasMore }
+    );
+    const loadedChats = state.loadedChats[chatId]
+      ? state.loadedChats
+      : { ...state.loadedChats, [chatId]: true };
+    if (next === existing) {
+      return loadedChats === state.loadedChats ? state : { loadedChats };
+    }
+    return { messages: { ...state.messages, [chatId]: next }, loadedChats };
+  });
+  return page.messages.length;
+};
+
+/** One drain at a time across the whole app. */
+let flushingLocalOutbox = false;
+/** Pending backoff timer, so a retry does not wait for a UI event. */
+let localRetryTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Wakes the outbox when the earliest backoff expires. */
+const scheduleLocalRetry = (): void => {
+  if (localRetryTimer) return;
+  const at = nextRetryAt();
+  if (!at) return;
+  const delay = Math.min(Math.max(at - Date.now(), 500) + 250, 60_000);
+  localRetryTimer = setTimeout(() => {
+    localRetryTimer = null;
+    flushSqliteOutbox().catch(() => {});
+  }, delay);
+};
+
+/**
+ * Drains the SQLite outbox, oldest first.
+ *
+ * Sending is the app's existing mechanism (`api.sendMessageWithId`, which treats
+ * 23505 as "already stored"), so a retry after a lost response can never
+ * duplicate the message: the row id was generated on this device and is the
+ * server's primary key.
+ */
+const flushSqliteOutbox = async (): Promise<void> => {
+  if (flushingLocalOutbox) return;
+  flushingLocalOutbox = true;
+  try {
+    for (const row of pendingMessages(20)) {
+      let saved: Message | null = null;
+      try {
+        saved = await api.sendMessageWithId(
+          row.chatId,
+          row.body ?? '',
+          row.serverId ?? row.localId,
+          row.replyTo
+        );
+        markOnline();
+      } catch (error) {
+        const status = error instanceof ApiError ? error.status : 0;
+        const plan = planSendFailure({
+          retryCount: row.retryCount,
+          status,
+          networkError: looksNetworkError(error),
+        });
+
+        if (plan.action === 'fail') {
+          mirror(() =>
+            setMessageStatus(row.localId, 'failed', { retryCount: plan.attempts, nextRetryAt: 0 })
+          );
+          // A rejected row must not block the ones behind it.
+          continue;
+        }
+
+        if (plan.action === 'wait' && looksNetworkError(error)) markOffline();
+        mirror(() =>
+          setMessageStatus(row.localId, 'pending', {
+            retryCount: plan.action === 'retry' ? plan.attempts : row.retryCount,
+            nextRetryAt: Date.now() + plan.delayMs,
+          })
+        );
+        // Everything after this row would fail the same way.
+        break;
+      }
+
+      if (saved) {
+        // Swaps the queued bubble for the stored row (and records its server id).
+        useChatStore.getState().replaceOptimistic(row.chatId, row.localId, saved);
+      } else {
+        // 23505: a earlier attempt already stored it. Only the clock was left.
+        mirror(() => setMessageStatus(row.localId, 'sent', { serverId: row.localId }));
+      }
+    }
+    scheduleLocalRetry();
+  } finally {
+    flushingLocalOutbox = false;
+  }
+};
+
+/**
+ * Disk first, network second — and never the other way round. The network pass
+ * only writes rows; the repaint that follows is what the user sees.
+ */
+const loadMessagesLocal = async (chatId: string, older: boolean): Promise<void> => {
+  if (!older) {
+    paintLocalPage(chatId, false);
+    if (isProbablyOffline()) return;
+    try {
+      await refreshHistoryFromServer(chatId);
+      markOnline();
+    } catch (error) {
+      if (!looksNetworkError(error)) throw error;
+      markOffline();
+      return;
+    }
+    paintLocalPage(chatId, false);
+    return;
+  }
+
+  // Older history: whatever the disk already holds, then one server page past
+  // the oldest row on screen when it holds none.
+  if (paintLocalPage(chatId, true) > 0) return;
+  if (isProbablyOffline()) return;
+  const oldest = (useChatStore.getState().messages[chatId] ?? [])[0];
+  if (!oldest) return;
+  try {
+    await fetchOlderFromServer(chatId, oldest.createdAt);
+    markOnline();
+  } catch (error) {
+    if (!looksNetworkError(error)) throw error;
+    markOffline();
+    return;
+  }
+  paintLocalPage(chatId, true);
 };
 
 export const useChatStore = create<ChatState>((set, get) => ({
@@ -162,32 +390,94 @@ export const useChatStore = create<ChatState>((set, get) => ({
   loadedChats: {},
 
   async loadChats() {
+    if (localFirstEnabled()) {
+      // Straight off the disk, synchronously: the list is populated before this
+      // function's first await, so the screen never shows an empty state.
+      set({ chats: localChatSummaries() });
+      if (isProbablyOffline() && get().chats.length > 0) return;
+      try {
+        await refreshChatsFromServer();
+        markOnline();
+        set({ chats: localChatSummaries() });
+      } catch (e) {
+        if (!looksNetworkError(e)) throw e;
+        markOffline();
+        return;
+      }
+      // Rooms below the fold get their first page seeded while the list is
+      // already interactive, so the first tap into any of them is a disk hit.
+      get()
+        .warmChats()
+        .catch(() => {});
+      // Reached only with a session and a network: the natural moment to arm
+      // the delta triggers again after a sign-out/sign-in, and to catch up after
+      // a pull-to-refresh.
+      startLocalSync();
+      syncNow('chats').catch(() => {});
+      return;
+    }
     // Cache-first: paint last known list immediately, then refresh from the
     // network. The refresh result replaces the store and rewrites the cache.
     if (get().chats.length === 0) {
       const cached = await readCachedChats();
       if (cached.length && get().chats.length === 0) set({ chats: cached });
     }
-    const { chats } = await api.chats();
-    set({ chats });
-    cacheChats(chats);
-    // The list is on screen; quietly warm the conversations below it so the
-    // first tap into any of them is a cache hit instead of a spinner.
-    get()
-      .warmChats()
-      .catch(() => {});
+    // A request just failed and nothing has succeeded since: the list on screen
+    // is the cache, and asking again would only add another 401 to the log.
+    if (isProbablyOffline() && get().chats.length > 0) return;
+    try {
+      const { chats } = await api.chats();
+      markOnline();
+      set({ chats });
+      cacheChats(chats);
+      // The list is on screen; quietly warm the conversations below it so the
+      // first tap into any of them is a cache hit instead of a spinner.
+      get()
+        .warmChats()
+        .catch(() => {});
+    } catch (e) {
+      // Offline is not an error the list should report: the cache is already
+      // painted, and the next foreground or reconnect refresh takes over.
+      if (!looksNetworkError(e)) throw e;
+      markOffline();
+    }
   },
 
   async ensureChat(userId) {
     const existing = get().chats.find(c => c.user.id === userId);
     if (existing) return existing;
     const { chat } = await api.startDirectChat(userId);
+    // Store it before the list repaints, or a brand-new room would vanish from
+    // the next local-first paint (it has no row yet).
+    mirror(() => upsertChatRow(chatRowFor(chat)));
     set(state => ({ chats: [chat, ...state.chats.filter(c => c.id !== chat.id)] }));
     cacheChats([chat, ...get().chats.filter(c => c.id !== chat.id)]);
     return chat;
   },
 
+  /**
+   * First paint of a room, straight from disk.
+   *
+   * `loadMessages` does read SQLite before its first await, but it is called
+   * from an effect — a frame with an empty list is already on screen by then.
+   * This runs in a layout effect, so the rows exist before anything is drawn and
+   * the spinner never appears for a room the device already has.
+   */
+  primeThread(chatId: string) {
+    if (!localFirstEnabled()) return;
+    if ((get().messages[chatId]?.length ?? 0) > 0) return;
+    try {
+      paintLocalPage(chatId, false);
+    } catch (error) {
+      console.warn('[local-first] could not prime thread', error);
+    }
+  },
+
   async loadMessages(chatId, older = false) {
+    if (localFirstEnabled()) {
+      await loadMessagesLocal(chatId, older);
+      return;
+    }
     const current = get().messages[chatId] ?? [];
     if (!older) {
       // Cache-first: show the persisted recent slice while the fresh fetch runs.
@@ -202,7 +492,21 @@ export const useChatStore = create<ChatState>((set, get) => ({
           set(state => ({ messages: { ...state.messages, [chatId]: merged } }));
         }
       }
-      const { messages: fresh, hasMore } = await api.messages(chatId);
+      // Offline: the cached history above is everything there is to show, and
+      // a fetch would only fail (401 when the session cannot be refreshed).
+      if (isProbablyOffline()) return;
+      let fresh: Message[];
+      let hasMore = false;
+      try {
+        const page = await api.messages(chatId);
+        markOnline();
+        fresh = page.messages;
+        hasMore = page.hasMore;
+      } catch (e) {
+        if (!looksNetworkError(e)) throw e;
+        markOffline();
+        return;
+      }
       set(state => {
         const existing = state.messages[chatId] ?? [];
         const next = reconcileMessages(existing, fresh, { hasMore });
@@ -223,8 +527,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
       return;
     }
     if (current.length === 0) return;
+    if (isProbablyOffline()) return;
     const oldest = current[0].createdAt;
-    const { messages } = await api.messages(chatId, oldest);
+    let messages: Message[];
+    try {
+      ({ messages } = await api.messages(chatId, oldest));
+      markOnline();
+    } catch (e) {
+      if (!looksNetworkError(e)) throw e;
+      markOffline();
+      return;
+    }
     let changed = false;
     set(state => {
       const existing = state.messages[chatId] ?? [];
@@ -238,13 +551,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   queueSend(chatId, msg) {
     const outgoing: Message = { ...msg, pending: true, failed: false };
-    enqueueSend({
-      id: msg.id,
-      chatId,
-      senderId: msg.senderId,
-      text: msg.text,
-      createdAt: msg.createdAt,
-    });
+    const local = localFirstEnabled();
+    // Exactly one queue. In local-first mode SQLite is the outbox, and writing
+    // the same send to AsyncStorage as well would leave a second copy that a
+    // later flag flip drains — the same message, delivered twice.
+    if (!local) {
+      enqueueSend({
+        id: msg.id,
+        chatId,
+        senderId: msg.senderId,
+        text: msg.text,
+        createdAt: msg.createdAt,
+        replyTo: msg.replyTo ?? null,
+      });
+    }
     set(state => {
       const list = state.messages[chatId] ?? [];
       if (list.some(message => message.id === msg.id)) {
@@ -261,9 +581,36 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // Keep the chat list preview honest while the message is still queued.
     set(state => ({ chats: upsertChatFromMessage(state.chats, chatId, outgoing) }));
     cacheChats(get().chats);
+    if (local) {
+      // Durable before the network is touched: a kill between these two lines
+      // must not lose the message the user just sent.
+      const stored = mirrorTry(() =>
+        readMessage(msg.id)
+          ? requeueMessage(messageToRow(outgoing))
+          : insertLocalMessage(messageToRow(outgoing))
+      );
+      if (!stored) {
+        // The outbox reads SQLite, so a row that never landed will never be
+        // sent. Leaving the bubble pending would promise a delivery that cannot
+        // happen, so it is shown as failed — which is also what puts the retry
+        // affordance in front of the user.
+        set(state => ({
+          messages: {
+            ...state.messages,
+            [chatId]: (state.messages[chatId] ?? []).map(message =>
+              message.id === msg.id ? { ...message, pending: false, failed: true } : message
+            ),
+          },
+        }));
+      }
+    }
   },
 
   async flushOutbox() {
+    if (localFirstEnabled()) {
+      await flushSqliteOutbox();
+      return;
+    }
     if (flushingOutbox) return;
     flushingOutbox = true;
     try {
@@ -272,7 +619,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
       if (allQueued().length === 0) return;
       for (const item of allQueued()) {
         try {
-          const saved = await api.sendMessageWithId(item.chatId, item.text, item.id);
+          const saved = await api.sendMessageWithId(
+            item.chatId,
+            item.text,
+            item.id,
+            item.replyTo
+          );
           dequeueSend(item.id);
           if (saved) {
             get().replaceOptimistic(item.chatId, item.id, saved);
@@ -314,11 +666,24 @@ export const useChatStore = create<ChatState>((set, get) => ({
       await get().loadMessages(chatId);
       return;
     }
+    // Nothing to catch up on without a network; the rows on screen stay put.
+    if (isProbablyOffline()) return;
 
     let cursor = loaded.reduce((newest, message) => Math.max(newest, message.createdAt), 0);
     let added = 0;
     for (let page = 0; page < 10; page += 1) {
-      const { messages: fresh, hasMore } = await api.messagesSince(chatId, cursor);
+      let fresh: Message[];
+      let hasMore = false;
+      try {
+        const result = await api.messagesSince(chatId, cursor);
+        markOnline();
+        fresh = result.messages;
+        hasMore = result.hasMore;
+      } catch (e) {
+        if (!looksNetworkError(e)) throw e;
+        markOffline();
+        break;
+      }
       if (fresh.length === 0) break;
       const newest = fresh[fresh.length - 1].createdAt;
       if (newest <= cursor) break;
@@ -347,10 +712,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   async warmChats(limit = 5) {
+    if (localFirstEnabled()) {
+      await backfillLocalHistory(get().chats.slice(0, limit).map(chat => chat.id));
+      return;
+    }
     await warmMessages(get().chats.slice(0, limit).map(chat => chat.id));
   },
 
   async warmChatIds(chatIds) {
+    if (localFirstEnabled()) {
+      await backfillLocalHistory(chatIds);
+      return;
+    }
     await warmMessages(chatIds);
   },
 
@@ -362,6 +735,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   replaceOptimistic(chatId, tempId, msg) {
+    mirror(() => {
+      // A temp id (voice/media placeholder) is replaced by the server row.
+      if (tempId !== msg.id) deleteMessageRow(tempId);
+      upsertServerMessage(messageToRow(msg, msg.id));
+    });
     set(state => ({
       messages: {
         ...state.messages,
@@ -376,6 +754,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   removeOptimistic(chatId, tempId) {
+    mirror(() => deleteMessageRow(tempId));
     set(state => ({
       messages: {
         ...state.messages,
@@ -386,6 +765,19 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   applyIncoming(chatId, msg, fromUser) {
+    mirror(() => {
+      upsertServerMessage(messageToRow(msg, msg.id));
+      if (fromUser) {
+        upsertChatRow({
+          id: chatId,
+          peerId: fromUser.id,
+          peerName: fromUser.name,
+          peerPhone: fromUser.phone,
+          peerEmail: fromUser.email,
+          peerPhotoUrl: fromUser.photoUrl,
+        });
+      }
+    });
     const list = get().messages[chatId];
     set(state => ({
       messages: list
@@ -405,6 +797,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   applyUpdate(chatId, msg) {
+    mirror(() => upsertServerMessage(messageToRow(msg, msg.id)));
     let messagesChanged = false;
     let chatsChanged = false;
     set(state => {
@@ -460,6 +853,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   removeMessage(chatId, messageId) {
+    mirror(() => deleteMessageRow(messageId));
     set(state => {
       const remaining = (state.messages[chatId] ?? []).filter(m => m.id !== messageId);
       return {
@@ -491,6 +885,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   applyDelivered(messageIds) {
+    mirror(() => markDelivered(messageIds));
     const ids = new Set(messageIds);
     set(state => {
       const messages: Record<string, Message[]> = {};
@@ -503,6 +898,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   applyRead(chatId, _readerId) {
+    mirror(() => markMessagesRead(chatId, _readerId));
     set(state => ({
       messages: {
         ...state.messages,
@@ -527,5 +923,46 @@ export const useChatStore = create<ChatState>((set, get) => ({
     warmedChats.clear();
     clearOutbox();
     clearChatCache().catch(() => {});
+    // Sign-out wipes the device copy as well: the next account must not see it.
+    mirror(() => clearLocalData());
+    if (localRetryTimer) {
+      clearTimeout(localRetryTimer);
+      localRetryTimer = null;
+    }
+    stopConnectivityWatch();
+    stopLocalSync();
   },
 }));
+
+/**
+ * One subscription for the whole app: whoever writes a row — a send, a realtime
+ * insert, a receipt, the sync engine — repaints only the room it touched plus
+ * the list preview. Screens keep reading plain store state and stay unchanged.
+ */
+if (localFirstEnabled()) {
+  // Seed the list before the first render: screens mount after this module is
+  // evaluated, and `chats` is what they paint. No await, no spinner.
+  try {
+    const seeded = localChatSummaries();
+    useChatStore.setState({ chats: seeded });
+    console.log(`[local-first] flag ON: seeded ${seeded.length} chat(s) from disk at boot`);
+  } catch (error) {
+    console.warn('[local-first] could not seed chats', error);
+  }
+  // App start: anything queued from a previous session goes out immediately.
+  // A launch without a network does not consume an attempt (see the outbox).
+  flushSqliteOutbox().catch(() => {});
+  startLocalSync();
+  startConnectivityWatch(() => {
+    useChatStore.getState().flushOutbox().catch(() => {});
+    // A reconnect is also the moment realtime starts over, so anything that
+    // happened while the socket was down is missing from SQLite.
+    syncNow('reconnect').catch(() => {});
+  });
+  subscribeLocalChange(chatId => {
+    const state = useChatStore.getState();
+    if (state.messages[chatId]) paintLocalPage(chatId, false);
+    const chats = localChatSummaries();
+    if (chats.length > 0) useChatStore.setState({ chats });
+  });
+}

@@ -28,6 +28,7 @@
  */
 import { supabase } from '../supabase';
 import { ensureMicPermission } from '../audio';
+import { playCallEndSound } from '../media';
 import { setPresenceFlags } from '../socket';
 import { onMicLevel, startMicMeter, stopMicMeter } from './micMeter';
 import { callState, useCallStore, type CallState, type CallPeer } from './callStore';
@@ -217,6 +218,7 @@ async function toIdle() {
   void setCallActive(false, false);
   await setInCall(false);
   await resetCallAudio();
+  await playCallEndSound();
 }
 
 /** Failure banners linger briefly, then the overlay dissolves. */

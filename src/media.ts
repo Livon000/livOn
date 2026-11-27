@@ -192,10 +192,19 @@ export function deleteLocalFile(path?: string | null) {
   Native.deleteFile(path);
 }
 
-/** 15-second-ish audition of a catalog track. */
-export function previewAudioUrl(url: string) {
+/**
+ * Audition of a catalog track. `startMs` starts the backing part-way in, which
+ * is how a karaoke drop resumes from a point picked on its waveform.
+ */
+export function previewAudioUrl(url: string, startMs = 0) {
   if (!supportsMedia) return;
-  Native.previewUrl(url);
+  Native.previewUrl(url, Math.max(0, Math.round(startMs)));
+}
+
+/** Moves the audition player, used while scrubbing a karaoke waveform. */
+export function previewAudioSeek(positionMs: number) {
+  if (!supportsMedia) return;
+  Native.previewSeek(Math.max(0, Math.round(positionMs)));
 }
 
 export function stopPreview() {
@@ -214,6 +223,16 @@ export type ViewerOptions = {
   /** Hide the viewer's SAVE button (view-once media must not be kept). */
   allowSave?: boolean;
 };
+
+/**
+ * Plays the call-end beep on the native side (Android only).
+ */
+export async function playCallEndSound() {
+  const native = NativeModules.LivonMedia
+  if (native?.playCallEndSound) {
+    native.playCallEndSound()
+  }
+}
 
 /**
  * Opens the native full-screen viewer. Resolves when it closes — that's the

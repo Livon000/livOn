@@ -1,9 +1,9 @@
 import React, { useEffect } from 'react';
-import { ActivityIndicator, AppState, StyleSheet, Text, View } from 'react-native';
+import { AppState, StyleSheet, View } from 'react-native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { useSession } from '../SessionContext';
-import { useTheme, useThemeColors, useThemedStyles, type ResolvedTheme } from '../theme';
+import { useThemeColors, useThemedStyles, type ResolvedTheme } from '../theme';
 import {
   getPendingChat,
   getPendingDeepLink,
@@ -11,6 +11,7 @@ import {
   listenNotificationOpens,
   showLocalNotification,
 } from '../notifications';
+import FloatingTabBar from './FloatingTabBar';
 import { chatDeepLink, openChat, parseChatDeepLink } from './openChat';
 import { navigationRef, runWhenReady } from './navigationRef';
 import { isUpdateLink, requestUpdateCheck } from '../updates';
@@ -37,81 +38,15 @@ import CallHistoryScreen from '../screens/CallHistoryScreen';
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
 
-function TabIcon({ label, focused }: { label: string; focused: boolean }) {
-  const colors = useThemeColors();
-  const styles = useThemedStyles(makeStyles);
-  const glyph =
-    label === 'Chats'
-      ? '💬'
-      : label === 'Calls'
-      ? '📞'
-      : label === 'People'
-      ? '👥'
-      : '⚙️';
-  const color = focused ? colors.accent : colors.subtext;
-  return (
-    <View style={styles.tabItem}>
-      <Text style={{ fontSize: 20, opacity: focused ? 1 : 0.45 }}>{glyph}</Text>
-      <Text
-        numberOfLines={1}
-        allowFontScaling={false}
-        style={{
-          width: 84,
-          textAlign: 'center',
-          fontSize: 10,
-          letterSpacing: 0.6,
-          color,
-          fontWeight: focused ? '700' : '500',
-          textShadowColor: focused ? colors.accent : 'transparent',
-          textShadowRadius: focused ? 8 : 0,
-        }}>
-        {label}
-      </Text>
-    </View>
-  );
-}
-
 function AppTabs() {
-  const theme = useTheme();
-  const colors = theme.colors;
   return (
     <Tab.Navigator
-      screenOptions={{
-        headerShown: false,
-        tabBarActiveTintColor: colors.accent,
-        tabBarInactiveTintColor: colors.subtext,
-        tabBarStyle: {
-          height: 62,
-          paddingTop: 6,
-          paddingBottom: 8,
-          backgroundColor: colors.header,
-          borderTopWidth: 1,
-          borderTopColor: colors.borderGlow,
-        },
-        tabBarLabel: () => null,
-        tabBarItemStyle: { flex: 1, paddingVertical: 0 },
-        tabBarLabelPosition: 'below-icon',
-      }}>
-      <Tab.Screen
-        name="Chats"
-        component={ChatsScreen}
-        options={{ tabBarIcon: ({ focused }) => <TabIcon label="Chats" focused={focused} /> }}
-      />
-      <Tab.Screen
-        name="Calls"
-        component={CallHistoryScreen}
-        options={{ tabBarIcon: ({ focused }) => <TabIcon label="Calls" focused={focused} /> }}
-      />
-      <Tab.Screen
-        name="People"
-        component={PeopleScreen}
-        options={{ tabBarIcon: ({ focused }) => <TabIcon label="People" focused={focused} /> }}
-      />
-      <Tab.Screen
-        name="Settings"
-        component={SettingsScreen}
-        options={{ tabBarIcon: ({ focused }) => <TabIcon label="Settings" focused={focused} /> }}
-      />
+      screenOptions={{ headerShown: false }}
+      tabBar={props => <FloatingTabBar {...props} />}>
+      <Tab.Screen name="Chats" component={ChatsScreen} />
+      <Tab.Screen name="Calls" component={CallHistoryScreen} />
+      <Tab.Screen name="People" component={PeopleScreen} />
+      <Tab.Screen name="Settings" component={SettingsScreen} />
     </Tab.Navigator>
   );
 }
@@ -209,11 +144,10 @@ export default function RootNavigator() {
   }, [token]);
 
   if (!ready) {
-    return (
-      <View style={styles.splash}>
-        <ActivityIndicator size="large" color={colors.accent} />
-      </View>
-    );
+    // Only reachable on a launch with no boot session (first run, or a sign-out
+    // cached last): the native splash is still on screen for this frame, and a
+    // spinner here would replace the logo with a flash of loading.
+    return <View style={styles.splash} />;
   }
 
   return (
@@ -244,7 +178,4 @@ export default function RootNavigator() {
 const makeStyles = ({ colors }: ResolvedTheme) =>
     StyleSheet.create({
     splash: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.bg },
-    // A fixed-width column keeps tab labels on one line; without it React
-    // Navigation measures the label against the icon width and wraps it.
-    tabItem: { alignItems: 'center', justifyContent: 'center' },
   });

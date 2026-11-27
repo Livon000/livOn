@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { Linking } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { createMMKV } from 'react-native-mmkv';
 import { supabase } from './supabase';
 import { api, type User } from './api';
 import { registerForPush, unregisterPush } from './notifications';
@@ -31,8 +32,70 @@ type Session = {
 const SessionContext = createContext<Session | null>(null);
 const STORAGE_KEY = '@livon/session';
 
-/** Deep link the Google browser flow redirects back to. */
-export const AUTH_REDIRECT = 'livon://auth-callback';
+/**
+ * Deep link the Google browser flow redirects back to.
+ *
+ * The dev variant answers on its own scheme (see `authScheme` in build.gradle)
+ * so it does not compete with the release install for `livon://`.
+ */
+export const AUTH_REDIRECT = __DEV__ ? 'livon.dev://auth-callback' : 'livon://auth-callback';
+export const AUTH_REDIRECT_SCHEMES = ['livon://auth-callback', 'livon.dev://auth-callback'];
+
+type StoredSession = { token: string; user: User };
+
+/**
+ * The boot copy of the session.
+ *
+ * AsyncStorage is async, and the provider mounts before any promise resolves,
+ * so a session kept only there always cost at least one spinner frame. MMKV
+ * reads synchronously during render — that is the whole reason this copy
+ * exists. AsyncStorage stays the store of record; this is written beside it.
+ */
+const bootSessionStore = createMMKV({ id: 'livon-boot' });
+const BOOT_KEY = 'session';
+
+function parseSession(raw: string | null | undefined): StoredSession | null {
+  if (!raw) return null;
+  try {
+    const saved = JSON.parse(raw);
+    if (typeof saved?.token !== 'string' || !saved?.user?.id) return null;
+    return { token: saved.token, user: saved.user as User };
+  } catch {
+    // Torn or unreadable: treat it as "nothing stored" and let auth decide.
+    return null;
+  }
+}
+
+/** Synchronous on purpose: the provider calls it while initialising state. */
+function readBootSession(): StoredSession | null {
+  try {
+    return parseSession(bootSessionStore.getString(BOOT_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function writeBootSession(session: StoredSession | null): void {
+  try {
+    if (session) bootSessionStore.set(BOOT_KEY, JSON.stringify(session));
+    else bootSessionStore.remove(BOOT_KEY);
+  } catch {
+    // Only an optimisation: AsyncStorage below still holds the truth.
+  }
+}
+
+async function persistSession(session: StoredSession): Promise<void> {
+  writeBootSession(session);
+  await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+}
+
+async function readStoredSession(): Promise<StoredSession | null> {
+  try {
+    return parseSession(await AsyncStorage.getItem(STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
 
 /** Pull the OAuth tokens out of a `livon://auth-callback#access_token=...` URL. */
 function parseTokensFromUrl(url: string): { access_token?: string; refresh_token?: string } {
@@ -45,9 +108,11 @@ function parseTokensFromUrl(url: string): { access_token?: string; refresh_token
 }
 
 export function SessionProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [token, setTokenState] = useState<string | null>(null);
-  const [ready, setReady] = useState(false);
+  // Read before the first render, so a signed-in launch never paints a spinner.
+  const [bootSession] = useState(() => readBootSession());
+  const [user, setUser] = useState<User | null>(bootSession?.user ?? null);
+  const [token, setTokenState] = useState<string | null>(bootSession?.token ?? null);
+  const [ready, setReady] = useState(bootSession !== null);
   const [verifiedPhone, setVerifiedPhone] = useState<string | null>(null);
   const [connected, setConnected] = useState(true); // Supabase realtime is always connected
 
@@ -63,23 +128,43 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
        * the cached chats reachable instead of bouncing to the sign-in screen —
        * signing someone out because they walked into a lift is never right.
        */
-      const raw = await AsyncStorage.getItem(STORAGE_KEY);
-      const saved = raw ? JSON.parse(raw) : null;
-      if (!saved?.user?.id) throw e;
+      const saved = readBootSession() ?? (await readStoredSession());
+      if (!saved) throw e;
       setTokenState(accessToken);
-      setUser(saved.user as User);
+      setUser(saved.user);
       return;
     }
     setTokenState(accessToken);
     setUser(fresh);
-    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({ token: accessToken, user: fresh }));
+    await persistSession({ token: accessToken, user: fresh });
     // Register this device for push now that we know who's signed in.
     registerForPush().catch(() => {});
   };
 
   useEffect(() => {
     // 1. Restore an existing session on launch.
+    //
+    // The device answers first. `hydrate` calls `api.ensureProfile`, and waiting
+    // for it before rendering gated the whole app — chat list and all — on a
+    // network round trip. A session already saved here is enough to draw the
+    // screen; the profile call then verifies it and updates the copy.
     (async () => {
+      if (bootSession) {
+        // The reason there is no spinner: the first frame already knew this.
+        console.log('[session] boot cache hit: signed in before the first frame');
+      } else {
+        // First launch after this change, or no session: AsyncStorage is the
+        // only copy, so pay that read once and seed the boot cache.
+        const saved = await readStoredSession();
+        if (saved) {
+          writeBootSession(saved);
+          setTokenState(saved.token);
+          setUser(saved.user);
+        }
+        // Disk answered — signed in or not, that is all the first frame needs.
+        setReady(true);
+      }
+
       try {
         const {
           data: { session },
@@ -89,8 +174,6 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         }
       } catch (e) {
         console.log('Session restore error:', e);
-      } finally {
-        setReady(true);
       }
     })();
 
@@ -98,7 +181,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     //    - livon://auth-callback#access_token=...  (Google OAuth)
     //    - livon://open-chat?chatId=..&peerId=..    (notification tap)
     const onUrl = async ({ url }: { url: string }) => {
-      if (url.startsWith('livon://auth-callback')) {
+      if (AUTH_REDIRECT_SCHEMES.some(prefix => url.startsWith(prefix))) {
         const { access_token, refresh_token } = parseTokensFromUrl(url);
         if (access_token && refresh_token) {
           await supabase.auth.setSession({ access_token, refresh_token });
@@ -141,6 +224,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       if (event === 'SIGNED_OUT') {
         setUser(null);
         setTokenState(null);
+        writeBootSession(null);
         await AsyncStorage.removeItem(STORAGE_KEY);
       } else if (session?.user && event !== 'TOKEN_REFRESHED') {
         try {
@@ -155,7 +239,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       linkSub.remove();
       subscription.unsubscribe();
     };
-  }, []);
+  }, [bootSession]);
 
   // "Ready to Project": join the presence channel while signed in. The
   // cleanup on user change also covers sign-out (user becomes null).
@@ -182,14 +266,12 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       async signIn(newToken, newUser) {
         setTokenState(newToken);
         setUser(newUser);
-        await AsyncStorage.setItem(
-          STORAGE_KEY,
-          JSON.stringify({ token: newToken, user: newUser })
-        );
+        await persistSession({ token: newToken, user: newUser });
       },
       async signOut() {
         await unregisterPush().catch(() => {});
         await supabase.auth.signOut();
+        writeBootSession(null);
         await AsyncStorage.removeItem(STORAGE_KEY);
         setUser(null);
         setTokenState(null);
@@ -197,10 +279,10 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       },
       updateUser(newUser) {
         setUser(newUser);
-        AsyncStorage.getItem(STORAGE_KEY).then(raw => {
-          const saved = raw ? JSON.parse(raw) : {};
-          AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({ ...saved, user: newUser }));
-        });
+        // The cached session is complete, so this replaces the read-modify-write
+        // that could interleave with a concurrent save.
+        const current = readBootSession();
+        if (current) persistSession({ ...current, user: newUser }).catch(() => {});
       },
     }),
     [user, token, ready, connected, verifiedPhone]

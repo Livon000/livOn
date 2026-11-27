@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
@@ -347,9 +348,19 @@ class LivonMediaModule(private val reactContext: ReactApplicationContext) :
 
   private var preview: MediaPlayer? = null
 
-  /** Short audition of a catalog track, used by the music picker. */
+  /** False until onPrepared: seeking before that throws in MediaPlayer. */
+  private var previewPrepared = false
+
+  /** A seek asked for while the backing was still preparing. */
+  private var pendingPreviewSeekMs: Int? = null
+
+  /**
+   * Short audition of a catalog track, used by the music picker. `startMs` lets
+   * a karaoke performance resume the backing from the point the finger picked
+   * on the waveform instead of from the top.
+   */
   @ReactMethod
-  fun previewUrl(url: String) {
+  fun previewUrl(url: String, startMs: Double) {
     stopPreview()
     try {
       preview =
@@ -360,12 +371,36 @@ class LivonMediaModule(private val reactContext: ReactApplicationContext) :
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build())
             setDataSource(url)
-            setOnPreparedListener { it.start() }
+            setOnPreparedListener { mp ->
+              if (startMs > 0 && startMs < mp.duration) mp.seekTo(startMs.toInt())
+              pendingPreviewSeekMs?.let { target ->
+                if (target > 0 && target < mp.duration) mp.seekTo(target)
+              }
+              pendingPreviewSeekMs = null
+              previewPrepared = true
+              mp.start()
+            }
             prepareAsync()
           }
     } catch (_: Exception) {
       stopPreview()
     }
+  }
+
+  /** Moves the audition player; used by karaoke scrubbing. */
+  @ReactMethod
+  fun previewSeek(positionMs: Double) {
+    val target = positionMs.toInt().coerceAtLeast(0)
+    val p = preview ?: return
+    // seekTo in the idle/preparing state throws and kills the player, so a
+    // scrub that lands before the backing is ready is queued instead.
+    if (!previewPrepared) {
+      pendingPreviewSeekMs = target
+      return
+    }
+    try {
+      p.seekTo(target)
+    } catch (_: Exception) {}
   }
 
   @ReactMethod
@@ -377,6 +412,19 @@ class LivonMediaModule(private val reactContext: ReactApplicationContext) :
       preview?.release()
     } catch (_: Exception) {}
     preview = null
+    previewPrepared = false
+    pendingPreviewSeekMs = null
+  }
+
+  /** Plays a short system-like beep when a call ends. */
+  @ReactMethod
+  fun playCallEndSound() {
+    try {
+      val am = reactContext.getSystemService(Activity.AUDIO_SERVICE) as AudioManager
+      am.playSoundEffect(AudioManager.FX_KEY_CLICK)
+    } catch (_: Exception) {
+      // Silently ignore if the device has no sound.
+    }
   }
 
   // ------------------------------------------------------------------- viewer

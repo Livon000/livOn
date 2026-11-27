@@ -40,12 +40,9 @@ const COLOURS: ColourWord[] = [
 ];
 
 const PRESET_WORDS: { id: PresetId; words: string[] }[] = [
-  { id: 'cyberpunk', words: ['cyberpunk', 'neon', 'synthwave', 'vaporwave', 'blade runner'] },
-  { id: 'aurora', words: ['aurora', 'forest', 'jungle', 'emerald theme'] },
-  { id: 'daylight', words: ['daylight', 'light mode', 'bright theme', 'white theme', 'minimal'] },
-  { id: 'sunset', words: ['sunset', 'sunrise', 'warm', 'ember', 'cozy'] },
-  { id: 'mono', words: ['monochrome', 'greyscale', 'grayscale', 'mono', 'black and white'] },
-  { id: 'midnight', words: ['midnight', 'original', 'default', 'livon theme'] },
+  { id: 'light', words: ['light', 'light mode', 'bright theme', 'white theme', 'clean', 'minimal'] },
+  { id: 'dark', words: ['dark', 'dark mode', 'night mode', 'black theme'] },
+  { id: 'dark', words: ['midnight', 'original', 'default', 'livon theme', 'night'] },
 ];
 
 function findColour(text: string): string | null {
@@ -96,9 +93,9 @@ export function interpretLocally(prompt: string, current: ThemeSnapshot): LivRep
   // --- reset -----------------------------------------------------------
   if (/\b(reset|restore|undo|default theme|original look|start over|clear the theme)\b/.test(text)) {
     return {
-      reply: 'Reset to the original livOn look. Tap anything else if you want to keep styling.',
+      reply: 'Reset to the default livOn look. Tap anything else if you want to keep styling.',
       patch: {
-        preset: 'midnight',
+        preset: 'light',
         colors: {},
         chat: {
           bubbleRadius: 14,
