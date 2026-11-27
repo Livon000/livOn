@@ -81,3 +81,6 @@ yarn-error.log
 # Supabase CLI local state
 supabase/.temp/
 .aider*
+
+# Local screenshot scratch (never committed)
+.shots/

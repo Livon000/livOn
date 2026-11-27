@@ -79,3 +79,48 @@ jest.mock('react-native-safe-area-context', () =>
 );
 
 // CodePush is a native module; see __mocks__/@revopush/react-native-code-push.js.
+
+// op-sqlite is a native module. The default stub answers every statement with an
+// empty result set, which is enough for modules that merely import the database
+// layer; tests that assert SQL behaviour replace it with their own fake.
+jest.mock('@op-engineering/op-sqlite', () => {
+  const result = () => ({ rows: [], rowsAffected: 0, insertId: 0 });
+  const db = {
+    executeSync: jest.fn(() => result()),
+    execute: jest.fn(async () => result()),
+    executeBatch: jest.fn(async () => []),
+    transaction: jest.fn(async fn => fn(db)),
+    close: jest.fn(),
+  };
+  return {
+    open: jest.fn(() => db),
+    openAsync: jest.fn(async () => db),
+    moveAssetsDatabase: jest.fn(async () => true),
+    isSQLCipher: false,
+    isLibsql: false,
+    isTurso: false,
+  };
+});
+
+// MMKV v4 runs on Nitro; tests only need the tiny key/value surface.
+jest.mock('react-native-mmkv', () => {
+  const store = new Map();
+  return {
+    createMMKV: () => ({
+      set: (k, v) => store.set(k, v),
+      getString: k => (typeof store.get(k) === 'string' ? store.get(k) : undefined),
+      getNumber: k => (typeof store.get(k) === 'number' ? store.get(k) : undefined),
+      getBoolean: k => (typeof store.get(k) === 'boolean' ? store.get(k) : undefined),
+      contains: k => store.has(k),
+      delete: k => store.delete(k),
+      remove: k => store.delete(k),
+      getAllKeys: () => [...store.keys()],
+      clearAll: () => store.clear(),
+    }),
+  };
+});
+
+// NetInfo reports from a native module; its own Jest mock keeps the shape.
+jest.mock('@react-native-community/netinfo', () =>
+  require('@react-native-community/netinfo/jest/netinfo-mock.js')
+);

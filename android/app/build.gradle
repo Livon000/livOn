@@ -83,10 +83,10 @@ android {
         applicationId "com.livon"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 42
-        versionName "1.0.41"
+        versionCode 55
+        versionName "1.0.54"
         // Allow plain-HTTP calls to the local dev API server (10.0.2.2 = host machine).
-        manifestPlaceholders = [usesCleartextTraffic: "true"]
+        manifestPlaceholders = [usesCleartextTraffic: "true", authScheme: "livon"]
     }
     signingConfigs {
         debug {
@@ -99,6 +99,12 @@ android {
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
+            // Dev variant: separate package so it installs next to the
+            // release app and bundles no OTA payload — JS comes from Metro.
+            applicationIdSuffix ".dev"
+            // Dev gets its own OAuth callback scheme so both installs can
+            // coexist: the release app owns livon://, this one livon.dev://.
+            manifestPlaceholders = [authScheme: "livon.dev"]
         }
         release {
             // Caution! In production, you need to generate your own keystore file.
@@ -125,6 +131,10 @@ android {
 dependencies {
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
+
+    // Launch splash: the androidx compat library back-ports Android 12's
+    // SplashScreen API down to minSdk 24.
+    implementation("androidx.core:core-splashscreen:1.0.1")
 
     // Corom Chats QR: ZXing encodes the invite PNG; Google's Code Scanner
     // provides the camera UI without needing the CAMERA permission.

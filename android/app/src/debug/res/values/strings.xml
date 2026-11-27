@@ -1,0 +1,8 @@
+<resources>
+    <!--
+      Debug builds load JS from Metro. Inheriting the production deployment key
+      made the dev install check the prod CodePush channel (the "Refreshing…"
+      strip) and risk loading a prod bundle instead of Metro on a later start.
+    -->
+    <string moduleConfig="true" name="CodePushDeploymentKey" translatable="false"></string>
+</resources>

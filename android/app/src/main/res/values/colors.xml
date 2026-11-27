@@ -3,4 +3,8 @@
     <color name="livonHeader">#070B14</color>
     <!-- Accent used to tint push notifications (matches the app's cyan) -->
     <color name="notification_accent">#00E5FF</color>
+    <!-- Launch splash background. The app itself is dark-only, so the splash is
+         dark on every device: a light-mode splash would flash white and then jump
+         to the dark UI. Matches @color/livonBackground. -->
+    <color name="splashBackground">#05070D</color>
 </resources>

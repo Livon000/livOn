@@ -1,5 +1,16 @@
 <resources>
 
+    <!-- Launch theme. Android 12's SplashScreen API (and the androidx compat
+         library on older versions) shows windowSplashScreenAnimatedIcon centred
+         on windowSplashScreenBackground, then swaps in postSplashScreenTheme as
+         soon as the activity draws its first frame. The background colour comes
+         from values/ and values-night/ so the splash follows the system theme. -->
+    <style name="SplashTheme" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/splashBackground</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_logo</item>
+        <item name="postSplashScreenTheme">@style/AppTheme</item>
+    </style>
+
     <!-- Base application theme. Dark, matching the livOn futuristic UI. -->
     <style name="AppTheme" parent="Theme.AppCompat.NoActionBar">
         <item name="android:editTextBackground">@drawable/rn_edit_text_material</item>

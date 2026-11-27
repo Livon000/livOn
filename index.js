@@ -2,6 +2,10 @@
  * @format
  */
 
+// First import on purpose: every id the app generates (message uuids, optimistic
+// row ids, local database keys) depends on `crypto.getRandomValues`, and the
+// polyfill has to be installed before any module that generates one is loaded.
+import 'react-native-get-random-values';
 import { AppRegistry } from 'react-native';
 import App from './App';
 import { name as appName } from './app.json';

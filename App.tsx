@@ -13,8 +13,7 @@ import UpdateGate from './src/components/UpdateGate';
 import { flushPendingNavigation, navigationRef } from './src/navigation/navigationRef';
 import { ensureNotificationChannel } from './src/notifications';
 import { useChatStore } from './src/chatStore';
-import { ThemeProvider, useTheme } from './src/theme';
-
+import { ThemeProvider, isDark, useTheme } from './src/theme';
 function App() {
   const { colors } = useTheme();
 
@@ -81,7 +80,7 @@ function App() {
     <ThemeProvider>
       <SafeAreaProvider>
         <SessionProvider>
-          <StatusBar barStyle="light-content" />
+          <StatusBar barStyle={isDark(colors.bg) ? 'light-content' : 'dark-content'} />
           <NavigationContainer
             ref={navigationRef}
             theme={navTheme}
@@ -113,4 +112,6 @@ const codePushOptions = {
   mandatoryInstallMode: codePush.InstallMode.ON_NEXT_RESTART,
 };
 
-export default codePush(codePushOptions)(App);
+// Dev builds load from Metro; the CodePush HOC only slows it down and paints a
+// "Refreshing…" banner over the UI.
+export default __DEV__ ? App : codePush(codePushOptions)(App);
