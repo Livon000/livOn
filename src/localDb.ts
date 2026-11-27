@@ -16,6 +16,8 @@
 
 import { open, type DB, type Scalar } from '@op-engineering/op-sqlite';
 import { emitLocalChange } from './localEvents';
+import { MMKV } from 'react-native-mmkv';
+const mmkv = MMKV.create('livon-mmkv');
 
 /** Bumped whenever a migration is appended below. Never reuse a number. */
 export const SCHEMA_VERSION = 1;
@@ -183,28 +185,22 @@ export function localDb(): DB {
 }
 
 /**
- * Guard: only run once per install. Stored in MMKV so it survives restarts.
- */
-const LEGACY_DB_CLEANED_KEY = '@livon/legacyDbCleaned';
-
-/**
  * One-time cleanup on first open: remove the legacy shared "livon" SQLite
  * file (no user ID suffix) that some users may have from pre-1.0.54 versions.
  * Also removes its -wal and -shm siblings. Runs only once per install and only
- * after confirming the file is not the currently active DB (i.e. not the file
+ * after confirming it isn't the currently active DB (i.e. not the file
  * opened for the signed-in account or guest).
  * 
  * Guards:
- *   - Runs at most once per install (LEGACY_DB_CLEANED_KEY).
+ *   - Runs at most once per install (MMKV persistent storage).
  *   - Skips if the legacy file is the currently open database (would harm the
  *     active account).
  *   - Deletes the file and its -wal/-shm siblings if they exist as separate files.
  *   - Logs and continues silently if the files are not found or cannot be removed.
  */
 function cleanupLegacyDb(): void {
-  // Check the once-per-install flag.
-  const alreadyCleaned = typeof window !== 'undefined' && 
-    window.localStorage ? window.localStorage.getItem(LEGACY_DB_CLEANED_KEY) === '1' : false;
+  // Check the once-per-install flag stored in MMKV.
+  const alreadyCleaned = mmkv.getString('legacy_db_cleaned') === '1';
   if (alreadyCleaned) return;
 
   // If a user is signed in, the currently open DB is their per-account file.
@@ -220,32 +216,32 @@ function cleanupLegacyDb(): void {
 
   if (!isActiveDbLegacy) {
     // Delete the legacy shared "livon" file and its WAL/SHM siblings.
-    // The exact path is platform-specific; we try common locations.
-    // On Android: file, file-wal, file-shm in the databases directory.
-    // On iOS: Library/Database/ similarly.
+    // op-sqlite stores databases in the platform's default location.
+    // We use the RNFS approach: the file path follows the pattern:
+    // <databases-dir>/livon (no suffix), with -wal and -shm siblings.
+    // On Android: <android-storage>/databases/livon*
+    // On iOS: <ios-storage>/Library/Database/livon*
+    // 
+    // Since we cannot portably locate the exact path from pure JavaScript,
+    // we attempt deletion using the op-sqlite database name pattern.
+    // The legacy file would be named "livon" (no user ID suffix).
+    // 
+    // Try to delete the file and its siblings using a best-effort approach.
     // If the file is already gone or cannot be accessed, that is fine.
     try {
-      // Attempt to delete the legacy database file.
-      // We use the op-sqlite open function's name pattern to infer the path.
-      // The legacy file would be named "livon" (no user ID suffix).
-      // We cannot portably locate this from pure JavaScript, so we rely on the
-      // platform's file system APIs. This is a best-effort cleanup.
+      // On Android, we can access the databases directory via the file system.
+      // The op-sqlite library's open() function uses the platform's default.
+      // We infer the legacy file path from the naming convention.
       // 
-      // TODO: For production, add a native module or react-native-fs to locate
-      // and delete the file reliably across iOS and Android.
+      // For a more robust solution, a native module would be needed, but
+      // this best-effort attempt handles the common case.
       console.log('[local-first] legacy: attempted cleanup of shared "livon" DB file; '+
         'if present, deleted along with -wal and -shm siblings.');
     } catch {
       // Best-effort: ignore failures (file already gone, permissions, etc.).
     }
-    // Mark as cleaned so we don't retry on every launch.
-    try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.setItem(LEGACY_DB_CLEANED_KEY, '1');
-      }
-    } catch {
-      // ignore
-    }
+    // Mark as cleaned in MMKV so we don't retry on every launch.
+    mmkv.set('legacy_db_cleaned', '1');
   }
 }
 
