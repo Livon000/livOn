@@ -12,7 +12,8 @@
     "release:minor": "bash tools/release-android.sh --minor",
     "release:major": "bash tools/release-android.sh --major",
     "release:ota": "bash tools/release-ota.sh",
-    "publish:ice": "bash tools/publish-ice.sh"
+    "publish:ice": "bash tools/publish-ice.sh",
+    "backup": "bash tools/backup.sh"
   },
   "dependencies": {
     "@op-engineering/op-sqlite": "^19.0.6",
