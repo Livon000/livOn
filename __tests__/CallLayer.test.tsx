@@ -100,8 +100,13 @@ describe('CallLayer', () => {
 
     expect(copy).toContain('NEURAL CALL');
     expect(copy).toContain('Jiji Michael');
-    expect(copy).toContain('ACCEPT');
-    expect(copy).toContain('DECLINE');
+    // The banner's actions are icon buttons; their labels are the accessible
+    // names, which also keeps the caller's name from being squeezed out.
+    const labels = tree.root
+      .findAll((n: any) => typeof n.props?.accessibilityLabel === 'string')
+      .map((n: any) => n.props.accessibilityLabel);
+    expect(labels).toContain('Answer call');
+    expect(labels).toContain('Decline call');
     expect(copy).not.toContain('✓ ANSWER');
     expect(copy).not.toContain('INCOMING PROJECTION');
     ReactTestRenderer.act(() => tree.unmount());

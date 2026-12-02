@@ -44,6 +44,11 @@ export const messageToRow = (
   senderId: message.senderId,
   body: message.text ?? '',
   kind: message.kind,
+  stickerId: message.stickerId ?? null,
+  stickerUrl: message.stickerUrl ?? null,
+  stickerKind: message.stickerKind ?? null,
+  stickerDurationMs: message.stickerDurationMs ?? null,
+  stickerAudioUrl: message.stickerAudioUrl ?? null,
   // A file the sender picked lives only on their device until it uploads.
   mediaLocalPath: message.localUri ?? null,
   mediaPath: message.mediaPath ?? null,
@@ -80,9 +85,14 @@ export const messageToRow = (
 
 /** Database row → app message, including the device-only flags bubbles read. */
 export const rowToMessage = (row: LocalMessage): Message => {
-  const kind = row.kind === 'voice' || row.kind === 'image' || row.kind === 'video'
-    ? row.kind
-    : 'text';
+  const kind =
+    row.kind === 'voice' ||
+    row.kind === 'image' ||
+    row.kind === 'video' ||
+    row.kind === 'sticker' ||
+    row.kind === 'call'
+      ? row.kind
+      : 'text';
 
   const message: Message = {
     id: row.serverId ?? row.localId,
@@ -93,6 +103,12 @@ export const rowToMessage = (row: LocalMessage): Message => {
     deliveredAt: row.deliveredAt ?? (row.status === 'delivered' || row.status === 'read' ? row.updatedAt : null),
     readAt: row.readAt ?? (row.status === 'read' ? row.updatedAt : null),
     kind,
+    stickerId: row.stickerId,
+    stickerUrl: row.stickerUrl,
+    stickerKind:
+      row.stickerKind === 'animated' ? 'animated' : row.stickerKind ? 'static' : null,
+    stickerDurationMs: row.stickerDurationMs,
+    stickerAudioUrl: row.stickerAudioUrl,
     audioPath: row.audioPath,
     audioDurationMs: row.audioDurationMs,
     waveform: row.audioWaveform,
@@ -141,9 +157,13 @@ export const chatPeer = (chat: LocalChat): User => ({
  * the chat row are a fallback for a room whose history has not been synced yet.
  */
 export const chatToSummary = (chat: LocalChat, newest: LocalMessage | null): ChatSummary => {
-  /** The list only distinguishes these four; anything else renders as text. */
-  const previewKind = (kind: string | null): 'text' | 'voice' | 'image' | 'video' =>
-    kind === 'voice' || kind === 'image' || kind === 'video' ? kind : 'text';
+  /** The list only distinguishes these; anything else renders as text. */
+  const previewKind = (
+    kind: string | null
+  ): 'text' | 'voice' | 'image' | 'video' | 'sticker' =>
+    kind === 'voice' || kind === 'image' || kind === 'video' || kind === 'sticker'
+      ? kind
+      : 'text';
 
   const preview = newest
     ? {
@@ -162,9 +182,12 @@ export const chatToSummary = (chat: LocalChat, newest: LocalMessage | null): Cha
         text: chat.lastMessageText,
         senderId: '',
         createdAt: chat.lastMessageAt,
-        kind: 'text' as const,
+        // The stored kind, not a hard-coded 'text': this branch runs on the
+        // first paint of a room whose history is not on disk yet, and calling
+        // a karaoke payload text is how the raw JSON reached the list.
+        kind: previewKind(chat.lastMessageKind),
         viewLimit: 0,
-        deleted: false,
+        deleted: chat.lastMessageDeleted,
         readAt: null,
       }
     : null;

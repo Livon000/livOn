@@ -48,6 +48,9 @@ export const chatRowFor = (chat: ChatSummary): Partial<LocalChat> & { id: string
   peerPhotoUrl: chat.user?.photoUrl ?? null,
   lastMessageText: chat.lastMessage?.text ?? null,
   lastMessageAt: chat.lastMessage?.createdAt ?? 0,
+  // Without these the first paint had to guess "text" for every preview.
+  lastMessageKind: chat.lastMessage?.kind ?? null,
+  lastMessageDeleted: chat.lastMessage?.deleted === true,
   unreadCount: chat.unread ?? 0,
 });
 

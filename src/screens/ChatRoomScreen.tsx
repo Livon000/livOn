@@ -4,6 +4,7 @@ import {
   Animated,
   AppState,
   FlatList,
+  Image,
   ImageBackground,
   Keyboard,
   KeyboardAvoidingView,
@@ -17,6 +18,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { playAudio } from '../audio';
 import LinearGradient from 'react-native-linear-gradient';
 import { useFocusEffect } from '@react-navigation/native';
 import { useSession } from '../SessionContext';
@@ -29,9 +31,14 @@ import { KaraokeBubble } from '../components/KaraokeBubble';
 import KaraokeScreen from './KaraokeScreen';
 import VoiceRecordingOrb from '../components/VoiceRecordingOrb';
 import MessageActions from '../components/MessageActions';
+import ForwardSheet from '../components/ForwardSheet';
 import MediaBubble from '../components/MediaBubble';
 import { CoromAvatar } from '../components/CoromAvatar';
 import MediaSheet from '../components/MediaSheet';
+import EmojiPanel, { EMOJI_PANEL_HEIGHT, isStickerText } from '../components/EmojiPanel';
+import { useStickerStore } from '../stickers/store';
+import { pushRecent } from '../stickers/prefs';
+import type { Sticker } from '../stickers/api';
 import MediaComposer from '../components/MediaComposer';
 import ChatEffect from '../components/ChatEffect';
 import { mergeMessage, sameMessage } from '../messageReconcile';
@@ -48,10 +55,15 @@ import {
   useThemeColors,
   useThemedStyles,
   withAlpha,
+  brand,
+  CALL_COLORS,
   type ResolvedTheme,
 } from '../theme';
 import { markRead, sendTyping, subscribeToChat, subscribeToTyping } from '../socket';
 import { startCall, startCoromCall } from '../call/callSignaling';
+import CallMenuButton from '../call/CallMenuButton';
+import { CallLogIcon } from '../call/icons';
+import { callLogSubtitle, callLogTitle, decodeCallLog } from '../call/callLogMessage';
 import { api, ApiError, signedMediaUrl, type MediaMusic, type Message, type User } from '../api';
 import { encodeKaraokeText, type KaraokeBacking, type KaraokeMeta } from '../karaoke';
 import {
@@ -98,15 +110,22 @@ const NO_MEDIA = {
   consumedAt: null,
 } as const;
 
-function Ticks({ msg }: { msg: Message }) {
+/**
+ * Read receipts. `ink` is the bubble's own text colour, so the un-read ticks
+ * stay legible on either bubble; a read tick switches to the theme's `tick`
+ * colour (teal in dark, deep teal in light) — the one thing that changes when
+ * a message is read.
+ */
+function Ticks({ msg, ink }: { msg: Message; ink: string }) {
   const styles = useThemedStyles(makeStyles);
   if (msg.readAt) {
     return <Text style={[styles.tick, styles.tickRead]}>✓✓</Text>;
   }
+  const soft = { color: withAlpha(ink, 0.78) };
   if (msg.deliveredAt) {
-    return <Text style={styles.tick}>✓✓</Text>;
+    return <Text style={[styles.tick, soft]}>✓✓</Text>;
   }
-  return <Text style={styles.tick}>✓</Text>;
+  return <Text style={[styles.tick, soft]}>✓</Text>;
 }
 
 /**
@@ -125,6 +144,8 @@ function MicIcon({ color }: { color: string }) {
 }
 
 const EMPTY_MESSAGES: Message[] = [];
+/** Stable empty list, so a closed forward sheet never re-renders its parent. */
+const EMPTY_FORWARDS: Message[] = [];
 
 type MessageRowProps = {
   item: Message;
@@ -134,12 +155,29 @@ type MessageRowProps = {
   showAvatar: boolean;
   animate: boolean;
   senderName: string | null;
+  /** The message this one quotes, when it is still in the loaded history. */
+  quoted: Message | null;
+  /** Display name of the quoted message's sender. */
+  quotedName: string;
+  /** This account's current emoji reaction, if any. */
+  myReaction: string | null;
+  /** Multi-select mode: tapping the bubble toggles instead of opening it. */
+  selectMode: boolean;
+  selected: boolean;
+  /** Flash the bubble after "jump to original" landed on it. */
+  highlighted: boolean;
   onMediaPress: (item: Message) => void;
   onLongPress: (item: Message) => void;
   onAnimated: (id: string) => void;
   onRetryVoice: (message: Message) => void;
   onRetryKaraoke: (message: Message) => void;
   onRetrySend: (message: Message) => void;
+  onReact: (message: Message, emoji: string) => void;
+  onJumpTo: (messageId: string) => void;
+  onSwipeReply: (message: Message) => void;
+  onToggleSelect: (message: Message) => void;
+  /** A call log's tap: dial the same kind of call again. */
+  onCallBack: (mode: 'voice' | 'video') => void;
 };
 
 /**
@@ -154,12 +192,23 @@ const MessageRow = React.memo(function MessageRowContent({
   showAvatar,
   animate,
   senderName,
+  quoted,
+  quotedName,
+  myReaction,
+  selectMode,
+  selected,
+  highlighted,
   onMediaPress,
   onLongPress,
   onAnimated,
   onRetryVoice,
   onRetryKaraoke,
   onRetrySend,
+  onReact,
+  onJumpTo,
+  onSwipeReply,
+  onToggleSelect,
+  onCallBack,
 }: MessageRowProps) {
   const { gradients, chat } = useTheme();
   const colors = useThemeColors();
@@ -172,42 +221,131 @@ const MessageRow = React.memo(function MessageRowContent({
     new Date(previous.createdAt).toDateString() !== new Date(item.createdAt).toDateString();
   const deleted = !!item.deletedAt;
   const media = item.kind === 'image' || item.kind === 'video';
+  // A message that is only emoji is drawn at sticker size with no bubble, the
+  // way WhatsApp shows a sticker.
+  const sticker = !deleted && !media && item.kind === 'text' && isStickerText(item.text);
+  // A created sticker is its own kind and has no bubble: just the cutout.
+  const customSticker = !deleted && item.kind === 'sticker' && !!item.stickerUrl;
+  // A call leaves a log entry in the thread; tapping it dials the same kind
+  // of call again.
+  const callLog = !deleted && item.kind === 'call' ? decodeCallLog(item.text) : null;
+
+  // Swipe right to quote, the WhatsApp gesture. The responder only claims the
+  // touch once it has clearly moved sideways, so a vertical scroll and the
+  // long-press menu still belong to the list and to the bubble.
+  const swipeX = useRef(new Animated.Value(0)).current;
+  const replyPan = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_event, gesture) =>
+          Math.abs(gesture.dx) > 14 && Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.6,
+        onPanResponderMove: (_event, gesture) => {
+          swipeX.setValue(Math.max(0, Math.min(gesture.dx, 64)));
+        },
+        onPanResponderRelease: (_event, gesture) => {
+          if (gesture.dx > 48) {
+            haptic('light');
+            onSwipeReply(item);
+          }
+          Animated.spring(swipeX, {
+            toValue: 0,
+            useNativeDriver: true,
+            speed: 20,
+            bounciness: 6,
+          }).start();
+        },
+        onPanResponderTerminate: () => {
+          Animated.spring(swipeX, {
+            toValue: 0,
+            useNativeDriver: true,
+            speed: 20,
+            bounciness: 6,
+          }).start();
+        },
+      }),
+    [item, onSwipeReply, swipeX]
+  );
+
+  // One chip per emoji, with how many people chose it.
+  const reactionChips =
+    deleted || !item.reactions
+      ? []
+      : Object.entries(item.reactions)
+          .map(([emoji, ids]) => ({ emoji, count: ids.split(',').filter(Boolean).length }))
+          .filter(entry => entry.count > 0);
+
+  const quotedSnippet = !quoted
+    ? 'Original message'
+    : quoted.deletedAt
+    ? 'This message was deleted'
+    : quoted.kind === 'voice'
+    ? quoted.karaoke
+      ? '🎤 Karaoke'
+      : 'Neural Drop'
+    : quoted.kind === 'sticker'
+    ? 'Sticker'
+    : quoted.kind === 'image' || quoted.kind === 'video'
+    ? mediaLabel(quoted)
+    : quoted.text;
 
   // One colour: the fill is flat by design, no diagonal band across the bubble.
+  // Sent and received are theme roles, so a light/dark switch repaints them.
   const bubbleFill = deleted
     ? gradients.bubbleDeleted[0]
-    : item.kind === 'voice' || media
-    ? colors.incoming
     : mine
-    ? colors.outgoing
-    : colors.incoming;
+    ? colors.sentBubble
+    : colors.receivedBubble;
+  // Each bubble carries its own ink: navy on the pale sent bubble in light,
+  // near-white on the deep teal sent bubble in dark.
+  const bubbleInk = deleted
+    ? colors.onSurfaceMuted
+    : mine
+    ? colors.onSentBubble
+    : colors.onReceivedBubble;
 
   return (
     <>
       {showDivider ? (
         <View style={styles.dividerWrap}>
-          <View style={styles.dividerLine} />
-          <Text style={styles.dividerText}>{formatDayDivider(item.createdAt)}</Text>
-          <View style={styles.dividerLine} />
+          <View style={styles.dividerChip}>
+            <Text style={styles.dividerText}>{formatDayDivider(item.createdAt)}</Text>
+          </View>
         </View>
       ) : null}
       <View style={[styles.bubbleRow, mine ? styles.rowRight : styles.rowLeft]}>
         {!mine && showAvatar ? (
-          <View style={styles.avatarSlot}>
+          // Decorative: it must not swallow taps on the reaction chips that
+          // sit in the same bottom band of the row.
+          <View style={styles.avatarSlot} pointerEvents="none">
             <Avatar user={sender} size={28} />
           </View>
         ) : null}
-        <Pressable
-          onPress={
-            media
-              ? () => onMediaPress(item)
-              : item.failed
-              ? () => onRetrySend(item)
-              : undefined
-          }
-          onLongPress={() => onLongPress(item)}
-          delayLongPress={320}
-          style={({ pressed }) => [styles.bubblePress, pressed && styles.bubblePressed]}>
+        {selectMode ? (
+          <View style={[styles.selectDot, selected && styles.selectDotOn]}>
+            {selected ? <Text style={styles.selectTick}>✓</Text> : null}
+          </View>
+        ) : null}
+        <View style={[styles.bubbleColumn, mine ? styles.columnRight : styles.columnLeft]}>
+          <Animated.View
+            style={[styles.bubbleSwipe, { transform: [{ translateX: swipeX }] }]}
+            {...replyPan.panHandlers}>
+            <Pressable
+              onPress={
+                selectMode
+                  ? () => onToggleSelect(item)
+                  : media
+                  ? () => onMediaPress(item)
+                  : customSticker && item.stickerAudioUrl
+                  ? () => {
+                      playAudio(item.stickerAudioUrl!).catch(() => {});
+                    }
+                  : item.failed
+                  ? () => onRetrySend(item)
+                  : undefined
+              }
+              onLongPress={() => (selectMode ? onToggleSelect(item) : onLongPress(item))}
+              delayLongPress={320}
+              style={({ pressed }) => [styles.bubblePress, pressed && styles.bubblePressed]}>
           <View
             style={[
               { backgroundColor: bubbleFill },
@@ -220,7 +358,38 @@ const MessageRow = React.memo(function MessageRowContent({
               item.kind === 'voice' && !deleted && styles.bubbleVoice,
               media && !deleted && styles.bubbleMedia,
               deleted && styles.bubbleTombstone,
+              sticker && styles.bubbleSticker,
+              customSticker && styles.bubbleCustomSticker,
+              highlighted && styles.bubbleHighlight,
             ]}>
+            {!deleted && item.forwarded ? (
+              <View style={styles.forwardedRow}>
+                <Text style={[styles.forwardedGlyph, { color: withAlpha(bubbleInk, 0.7) }]}>↱</Text>
+                <Text style={[styles.forwardedLabel, { color: withAlpha(bubbleInk, 0.7) }]}>
+                  Forwarded
+                </Text>
+              </View>
+            ) : null}
+            {!deleted && item.replyTo ? (
+              <Pressable
+                onPress={() => onJumpTo(item.replyTo!)}
+                style={[
+                  styles.quote,
+                  {
+                    backgroundColor: withAlpha(bubbleInk, 0.1),
+                    borderLeftColor: withAlpha(bubbleInk, 0.55),
+                  },
+                ]}>
+                <Text style={[styles.quoteName, { color: bubbleInk }]} numberOfLines={1}>
+                  {quotedName || 'Message'}
+                </Text>
+                <Text
+                  style={[styles.quoteText, { color: withAlpha(bubbleInk, 0.8) }]}
+                  numberOfLines={2}>
+                  {quotedSnippet}
+                </Text>
+              </Pressable>
+            ) : null}
             {senderName && !deleted ? (
               <Text style={styles.senderName} numberOfLines={1}>
                 {senderName}
@@ -233,40 +402,119 @@ const MessageRow = React.memo(function MessageRowContent({
                   {item.kind === 'voice' ? 'Neural Drop deleted' : 'This message was deleted'}
                 </Text>
               </View>
+            ) : callLog ? (
+              <Pressable
+                onPress={() => {
+                  if (selectMode) return;
+                  haptic('light');
+                  onCallBack(callLog.mode);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={`${callLogTitle(callLog, mine)}. ${callLogSubtitle(
+                  callLog,
+                  mine
+                )}. Tap to call back.`}
+                style={styles.callLogRow}>
+                <View style={[styles.callLogIcon, callLog.status !== 'ended' && styles.callLogIconMissed]}>
+                  <CallLogIcon
+                    mode={callLog.mode}
+                    size={18}
+                    color={callLog.status === 'ended' ? brand.mint : CALL_COLORS.danger}
+                  />
+                </View>
+                <View style={styles.callLogCopy}>
+                  <Text style={styles.callLogTitle} numberOfLines={1}>
+                    {callLogTitle(callLog, mine)}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.callLogSub,
+                      callLog.status !== 'ended' && { color: CALL_COLORS.danger },
+                    ]}>
+                    {callLogSubtitle(callLog, mine)}
+                    {callLog.status !== 'ended' && !mine ? ' · tap to call back' : ''}
+                  </Text>
+                </View>
+              </Pressable>
+            ) : customSticker ? (
+              // Kept as a plain Image: an inner Pressable would claim the touch
+              // and starve the bubble's own long-press (message actions).
+              <Image
+                source={{ uri: item.stickerUrl! }}
+                style={styles.customStickerImage}
+                resizeMode="contain"
+                accessibilityLabel={item.stickerAudioUrl ? 'Sticker with sound' : 'Sticker'}
+              />
             ) : item.karaoke ? (
               <KaraokeBubble message={item} mine={mine} onRetry={onRetryKaraoke} />
             ) : item.kind === 'voice' ? (
               <VoiceBubble message={item} mine={mine} onRetry={onRetryVoice} />
             ) : media ? (
               <MediaBubble message={item} mine={mine} />
-            ) : animate ? (
+            ) : animate && !sticker ? (
               <TypewriterText
                 text={item.text}
                 animate
-                style={[styles.bubbleText, { fontFamily: messageFont }]}
+                style={[styles.bubbleText, { color: bubbleInk, fontFamily: messageFont }]}
                 onDone={() => onAnimated(item.id)}
               />
             ) : (
-              <Text style={[styles.bubbleText, { fontFamily: messageFont }]}>{item.text}</Text>
+              <Text
+                style={[
+                  styles.bubbleText,
+                  { color: bubbleInk, fontFamily: messageFont },
+                  sticker && styles.stickerText,
+                ]}>
+                {item.text}
+              </Text>
             )}
             <View style={styles.meta}>
-              <Text style={styles.metaTime}>{formatTime(item.createdAt)}</Text>
+              <View style={styles.metaClock}>
+                <Text style={[styles.metaTime, { color: withAlpha(bubbleInk, 0.72) }]}>
+                  {formatTime(item.createdAt)}
+                </Text>
+                {item.editedAt && !deleted ? (
+                  <Text style={[styles.editedLabel, { color: withAlpha(bubbleInk, 0.6) }]}>
+                    Edited
+                  </Text>
+                ) : null}
+              </View>
               {mine && deleted ? (
                 <Text style={[styles.tick, styles.tickDeleted]}>✓</Text>
               ) : mine ? (
                 item.kind === 'text' && item.failed ? (
                   <Text style={[styles.tick, styles.tickFailed]}>not sent · tap</Text>
                 ) : item.kind === 'text' && item.pending ? (
-                  <Text style={styles.tick}>···</Text>
+                  <Text style={[styles.tick, { color: withAlpha(bubbleInk, 0.78) }]}>···</Text>
                 ) : (
-                  <Ticks msg={item} />
+                  <Ticks msg={item} ink={bubbleInk} />
                 )
               ) : null}
             </View>
           </View>
-        </Pressable>
+            </Pressable>
+          </Animated.View>
+          {reactionChips.length ? (
+            <View style={[styles.reactionsRow, mine ? styles.selfEnd : styles.selfStart]}>
+              {reactionChips.map(({ emoji, count }) => (
+                <Pressable
+                  key={emoji}
+                  onPress={() => onReact(item, emoji)}
+                  // Chips are small; the slop makes a thumb tap land reliably.
+                  hitSlop={{ top: 8, bottom: 8, left: 5, right: 5 }}
+                  style={[
+                    styles.reactionChip,
+                    myReaction === emoji && styles.reactionChipMine,
+                  ]}>
+                  <Text style={styles.reactionEmoji}>{emoji}</Text>
+                  {count > 1 ? <Text style={styles.reactionCount}>{count}</Text> : null}
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+        </View>
         {mine && showAvatar ? (
-          <View style={styles.avatarSlot}>
+          <View style={styles.avatarSlot} pointerEvents="none">
             <Avatar user={sender} size={28} />
           </View>
         ) : null}
@@ -302,6 +550,8 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     () => (list.length > 1 ? [...list].reverse() : list),
     [list]
   );
+  /** Quote cards and reply jumps both resolve a message id from this index. */
+  const messageById = useMemo(() => new Map(list.map(message => [message.id, message])), [list]);
   const loadMessages = useChatStore(state => state.loadMessages);
   const queueSend = useChatStore(state => state.queueSend);
   const flushOutbox = useChatStore(state => state.flushOutbox);
@@ -316,8 +566,31 @@ export default function ChatRoomScreen({ route, navigation }: any) {
   const [draft, setDraft] = useState('');
   /** Bubble the long-press menu is acting on. */
   const [actionTarget, setActionTarget] = useState<Message | null>(null);
+  /** Message quoted by the composer, if a reply is in progress. */
+  const [replyTarget, setReplyTarget] = useState<Message | null>(null);
+  /** Own text message being rewritten in the composer. */
+  const [editing, setEditing] = useState<Message | null>(null);
+  /** Non-null while several messages are being picked for one forward. */
+  const [selecting, setSelecting] = useState<Set<string> | null>(null);
+  /** Rows handed to the "Forward to…" picker. */
+  const [forwarding, setForwarding] = useState<Message[] | null>(null);
+  /** Briefly rings a bubble after a quote jump lands on it. */
+  const [highlightId, setHighlightId] = useState<string | null>(null);
+  const highlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  /** Draft set aside while an edit borrows the composer. */
+  const editDraftBefore = useRef('');
   /** Attachment sheet. */
   const [mediaSheet, setMediaSheet] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const stickerPacks = useStickerStore(state => state.packs);
+  const loadStickerPacks = useStickerStore(state => state.load);
+
+  // The tray reads the same store as My packs; refresh it the first time the
+  // panel opens instead of fetching packs for every room up front.
+  useEffect(() => {
+    if (emojiOpen) loadStickerPacks().catch(() => {});
+  }, [emojiOpen, loadStickerPacks]);
   const [karaokeSheet, setKaraokeSheet] = useState(false);
   /** Picked file waiting in the composer. */
   const [mediaDraft, setMediaDraft] = useState<{ media: PickedMedia; viewLimit: number } | null>(
@@ -385,7 +658,9 @@ export default function ChatRoomScreen({ route, navigation }: any) {
 
   /** Height of the floating composer, reserved at the end of the message list. */
   const bottomInset = insets.bottom;
-  const composerSpace = 104 + bottomInset;
+  /** The reply/edit bar sits above the input, so the panel moves up with it. */
+  const composerHeight = 104 + bottomInset + (replyTarget || editing ? 56 : 0);
+  const composerSpace = composerHeight + (emojiOpen ? EMOJI_PANEL_HEIGHT : 0);
 
   /**
    * Inverted lists use offset 0 as the visual bottom. Scrolling there keeps
@@ -419,6 +694,9 @@ export default function ChatRoomScreen({ route, navigation }: any) {
       (useChatStore.getState().messages[chatId] ?? []).map(message => message.id)
     );
     setTypingIds(new Set());
+    setSelecting(null);
+    setReplyTarget(null);
+    setEditing(null);
     stickToBottom.current = true;
     loadMessages(chatId).catch(() => {});
     // Anything queued for this room goes out as soon as the screen opens.
@@ -565,12 +843,13 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     typingTimer.current = setTimeout(() => sendTyping(chatId, false, user?.id), 1500);
   };
 
-  const onSend = () => {
-    const text = draft.trim();
-    if (!text) return;
+  /** Send a finished string: the composer's send button and a sticker tap. */
+  const sendText = (raw: string, replyTo?: string | null) => {
+    const text = raw.trim();
+    if (!text || !user) return;
     haptic('medium');
-    setDraft('');
-    sendTyping(chatId, false, user?.id);
+    setReplyTarget(null);
+    sendTyping(chatId, false, user.id);
 
     // The id is final before the message leaves the phone, so the outbox can
     // retry it after a tunnel without ever creating a second copy.
@@ -578,7 +857,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     const outgoing: Message = {
       id,
       chatId,
-      senderId: user!.id,
+      senderId: user.id,
       text,
       createdAt: Date.now(),
       deliveredAt: null,
@@ -589,11 +868,69 @@ export default function ChatRoomScreen({ route, navigation }: any) {
       waveform: null,
       ...NO_MEDIA,
       deletedAt: null,
+      replyTo: replyTo ?? null,
     };
     knownIds.current.add(id);
     queueSend(chatId, outgoing);
     // Online: this lands now. Offline: it stays queued and drains on reconnect.
     flushOutbox().catch(() => {});
+  };
+
+  const onSend = () => {
+    if (editing) {
+      submitEdit();
+      return;
+    }
+    if (!draft.trim()) return;
+    const text = draft;
+    setDraft('');
+    sendText(text, replyTarget?.id ?? null);
+  };
+
+  /** Emoji go into the draft, so a sticker-free message can mix text and taps. */
+  const insertEmoji = (emoji: string) => {
+    haptic('light');
+    onDraftChange(draft + emoji);
+  };
+
+  const backspaceDraft = () => {
+    haptic('light');
+    onDraftChange(Array.from(draft).slice(0, -1).join(''));
+  };
+
+  /** A sticker is its own message: sent on tap, panel stays open for the next. */
+  const sendSticker = (sticker: string) => {
+    sendText(sticker);
+  };
+
+  /** A created sticker, sent from the tray. */
+  const sendCreatedSticker = async (sticker: Sticker) => {
+    haptic('light');
+    try {
+      await api.sendStickerMessage(chatId, sticker);
+      pushRecent(sticker.id).catch(() => {});
+    } catch (error: any) {
+      Alert.alert('Could not send sticker', error?.message ?? 'Try again.');
+    }
+  };
+
+  /** "Make sticker" on a photo: hand its file to the studio. */
+  const makeStickerFrom = async (message: Message) => {
+    setActionTarget(null);
+    try {
+      const uri = message.localUri
+        ? message.localUri
+        : message.mediaPath
+        ? await signedMediaUrl(message.mediaPath)
+        : null;
+      if (!uri) {
+        Alert.alert('Sticker', 'This photo is no longer available.');
+        return;
+      }
+      navigation.navigate('StickerStudio', { imageUri: uri, chatId });
+    } catch {
+      Alert.alert('Sticker', 'Could not open that photo.');
+    }
   };
 
   /** Re-queue a message the outbox gave up on. */
@@ -1291,6 +1628,175 @@ export default function ChatRoomScreen({ route, navigation }: any) {
     [members]
   );
 
+  /** Display name for whoever sent a message, in this room. */
+  const nameFor = useCallback(
+    (senderId: string) =>
+      senderId === user?.id
+        ? 'You'
+        : isCorom
+        ? memberNames.get(senderId) || 'Member'
+        : peer?.name?.trim() || peer?.email || peer?.phone || 'Chat',
+    [isCorom, memberNames, peer, user?.id]
+  );
+
+  // ------------------------------------------------- reply / edit / react / select
+
+  const cancelReply = () => setReplyTarget(null);
+
+  const startReply = useCallback((message: Message) => {
+    setActionTarget(null);
+    setEditing(null);
+    setReplyTarget(message);
+    Keyboard.dismiss();
+    setTimeout(() => inputRef.current?.focus(), 80);
+  }, []);
+
+  const cancelEdit = () => {
+    setEditing(null);
+    setDraft(editDraftBefore.current);
+  };
+
+  const startEdit = useCallback(
+    (message: Message) => {
+      setActionTarget(null);
+      setReplyTarget(null);
+      editDraftBefore.current = draft;
+      setEditing(message);
+      setDraft(message.text);
+      setTimeout(() => inputRef.current?.focus(), 80);
+    },
+    [draft]
+  );
+
+  /** Sends the rewrite; `edited_at` is what makes both phones label it edited. */
+  const submitEdit = async () => {
+    const target = editing;
+    if (!target) return;
+    const text = draft.trim();
+    if (!text) return;
+    if (text === target.text) {
+      cancelEdit();
+      return;
+    }
+    haptic('light');
+    setEditing(null);
+    setDraft('');
+    try {
+      const saved = await api.editMessage(target.id, text);
+      if (saved) applyUpdate(chatId, saved);
+    } catch (e) {
+      // Put the rewrite back in the composer so nothing typed is lost.
+      setEditing(target);
+      setDraft(text);
+      Alert.alert('Could not edit', e instanceof ApiError ? e.message : 'Try again.');
+    }
+  };
+
+  /** The emoji this account already picked for a message, if any. */
+  const myReactionOf = (message: Message): string | null => {
+    if (!user?.id || !message.reactions) return null;
+    for (const [emoji, ids] of Object.entries(message.reactions)) {
+      if (ids.split(',').includes(user.id)) return emoji;
+    }
+    return null;
+  };
+
+  /**
+   * One emoji per person, WhatsApp style: the database function moves our id
+   * to the tapped emoji, or takes it away when it is already there.
+   */
+  const reactTo = useCallback(
+    async (message: Message, emoji: string) => {
+      setActionTarget(null);
+      haptic('light');
+      try {
+        const reactions = await api.toggleReaction(message.id, emoji);
+        const current =
+          (useChatStore.getState().messages[chatId] ?? []).find(m => m.id === message.id) ??
+          message;
+        applyUpdate(chatId, { ...current, reactions });
+      } catch (e) {
+        Alert.alert('Could not react', e instanceof ApiError ? e.message : 'Try again.');
+      }
+    },
+    [applyUpdate, chatId]
+  );
+
+  const exitSelection = () => setSelecting(null);
+
+  const startSelection = useCallback((message: Message) => {
+    setActionTarget(null);
+    haptic('light');
+    setSelecting(new Set([message.id]));
+  }, []);
+
+  const toggleSelection = useCallback((message: Message) => {
+    haptic('light');
+    setSelecting(current => {
+      if (!current) return current;
+      const next = new Set(current);
+      if (next.has(message.id)) next.delete(message.id);
+      else next.add(message.id);
+      return next;
+    });
+  }, []);
+
+  const openForward = (messages: Message[]) => {
+    if (messages.length === 0) return;
+    setActionTarget(null);
+    setForwarding(messages);
+  };
+
+  /** One copy per message per chat; the server clones the files too. */
+  const forwardTo = async (chatIds: string[]) => {
+    for (const message of forwarding ?? []) {
+      await api.forwardMessage(message, chatIds);
+    }
+    setSelecting(null);
+    // The target rooms each gained a last message.
+    useChatStore.getState().loadChats().catch(() => {});
+  };
+
+  /**
+   * Scrolls a quoted message back into view, pulling older pages while the
+   * original is still below what the room has loaded.
+   */
+  const jumpToMessage = useCallback(
+    async (messageId: string) => {
+      const stateList = () => useChatStore.getState().messages[chatId] ?? [];
+      let position = stateList().findIndex(message => message.id === messageId);
+      for (let page = 0; page < 8 && position < 0; page += 1) {
+        const before = stateList().length;
+        await loadMessages(chatId, true).catch(() => {});
+        position = stateList().findIndex(message => message.id === messageId);
+        if (position >= 0 || stateList().length === before) break;
+      }
+      if (position < 0) {
+        Alert.alert('Original message', 'That message is no longer available.');
+        return;
+      }
+      stickToBottom.current = false;
+      // The list is inverted, so the visual index counts back from the newest.
+      const index = stateList().length - 1 - position;
+      try {
+        listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.5 });
+      } catch {
+        listRef.current?.scrollToOffset({ offset: Math.max(0, index * 64), animated: true });
+      }
+      setHighlightId(messageId);
+      if (highlightTimer.current) clearTimeout(highlightTimer.current);
+      highlightTimer.current = setTimeout(() => setHighlightId(null), 1600);
+    },
+    [chatId, loadMessages]
+  );
+
+  useEffect(
+    () => () => {
+      if (highlightTimer.current) clearTimeout(highlightTimer.current);
+    },
+    []
+  );
+
   /** Everyone else in the Corom — the people a Corom call rings. */
   const callMembers = useMemo(
     () =>
@@ -1308,6 +1814,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
       const mine = item.senderId === user?.id;
       // Data is newest-first, so the visually older row is at index + 1.
       const older = displayMessages[index + 1];
+      const quoted = item.replyTo ? messageById.get(item.replyTo) ?? null : null;
       return (
         <MessageRow
           item={item}
@@ -1319,41 +1826,112 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           senderName={
             isCorom && !mine ? memberNames.get(item.senderId) || 'Member' : null
           }
+          quoted={quoted}
+          quotedName={quoted ? nameFor(quoted.senderId) : ''}
+          myReaction={myReactionOf(item)}
+          selectMode={!!selecting}
+          selected={!!selecting?.has(item.id)}
+          highlighted={highlightId === item.id}
           onMediaPress={openMessageMedia}
           onLongPress={openActions}
           onAnimated={markAnimated}
           onRetryVoice={retryVoice}
           onRetryKaraoke={retryKaraoke}
           onRetrySend={retrySend}
+          onReact={reactTo}
+          onJumpTo={jumpToMessage}
+          onSwipeReply={startReply}
+          onToggleSelect={toggleSelection}
+          onCallBack={mode => {
+            if (callPeer?.id) {
+              startCall(
+                { id: callPeer.id, name: title, photo: callPeer.photoUrl ?? null },
+                chatId,
+                mode
+              );
+            }
+          }}
         />
       );
     },
     [
       displayMessages,
+      highlightId,
       isCorom,
+      jumpToMessage,
       markAnimated,
       memberNames,
+      messageById,
+      nameFor,
       openActions,
       openMessageMedia,
+      reactTo,
       retryVoice,
       retryKaraoke,
       retrySend,
       peer,
+      selecting,
+      startReply,
+      toggleSelection,
       typingIds,
       user,
     ]
   );
 
+  const directPeer = useMemo(
+    () => (!isCorom ? members.find(member => member.id !== user?.id) ?? null : null),
+    [isCorom, members, user?.id]
+  );
   const title = isCorom
     ? chatInfo?.name?.trim() || route.params.coromName || 'Corom'
-    : peer?.name?.trim() || peer?.email || peer?.phone || 'Chat';
+    : peer?.name?.trim() ||
+      peer?.email ||
+      peer?.phone ||
+      directPeer?.name?.trim() ||
+      'Chat';
+
+  /**
+   * Who a 1:1 call dials. The route param can be missing (a notification, a
+   * search result), so fall back to the chat's other member — the header call
+   * button must never quietly disappear.
+   */
+  const callPeer = useMemo(() => {
+    if (peer?.id) return peer;
+    if (!directPeer) return null;
+    return { ...directPeer, name: directPeer.name?.trim() || title } as User;
+  }, [peer, directPeer, title]);
+
   const memberCount = members.length;
+
+  /** One-line quote shown in the composer while replying. */
+  const replySnippet = replyTarget
+    ? replyTarget.deletedAt
+      ? 'This message was deleted'
+      : replyTarget.kind === 'voice'
+      ? replyTarget.karaoke
+        ? '🎤 Karaoke'
+        : 'Neural Drop'
+      : replyTarget.kind === 'image' || replyTarget.kind === 'video'
+      ? mediaLabel(replyTarget)
+      : replyTarget.text
+    : '';
+
+  /** Only a live, visible row can be reacted to, quoted, forwarded or selected. */
+  const actionReady =
+    !!actionTarget && !actionTarget.deletedAt && !actionTarget.pending && !actionTarget.failed;
+  /** Editing is limited to our own plain-text messages. */
+  const canEditTarget =
+    actionReady && actionTarget!.senderId === user?.id && actionTarget!.kind === 'text';
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       {chat.wallpaper === 'gradient' ? (
         <LinearGradient
-          colors={[colors.bg, mix(colors.bg, colors.outgoing, 0.55), colors.bg]}
+          colors={[
+            colors.chatBackground,
+            mix(colors.chatBackground, colors.outgoing, 0.55),
+            colors.chatBackground,
+          ]}
           start={{ x: 0, y: 0 }}
           end={{ x: 1, y: 1 }}
           style={StyleSheet.absoluteFill}
@@ -1374,7 +1952,9 @@ export default function ChatRoomScreen({ route, navigation }: any) {
             style={[
               StyleSheet.absoluteFill,
               {
-                backgroundColor: chat.wallpaperTint ?? colors.bg,
+                // Liv AI may pick a tint for the photo; otherwise the role's
+                // own wash (white in light, navy in dark) is used.
+                backgroundColor: chat.wallpaperTint ?? colors.wallpaperScrimColor,
                 opacity: chat.wallpaperScrim,
               },
             ]}
@@ -1383,7 +1963,7 @@ export default function ChatRoomScreen({ route, navigation }: any) {
       ) : null}
       <ChatEffect effect={chat.effect} colors={colors} />
       <LinearGradient
-        colors={gradients.glassHeader}
+        colors={gradients.chatHeader}
         start={{ x: 0, y: 0 }}
         end={{ x: 0, y: 1 }}
         style={styles.header}>
@@ -1441,40 +2021,62 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           activeOpacity={0.7}>
           <Text style={styles.gameGlyph}>♣</Text>
         </TouchableOpacity>
-        {(isCorom && callMembers.length > 0) || (!isCorom && peer?.id) ? (
-          <View style={styles.callPill}>
-            <TouchableOpacity
-              onPress={() => {
-                haptic('medium');
-                if (isCorom && callMembers.length > 0) {
-                  startCoromCall(chatId, title, callMembers);
-                } else if (!isCorom && peer?.id) {
-                  startCall({ id: peer.id, name: title }, chatId);
-                }
-              }}
-              accessibilityLabel="Video call"
-              activeOpacity={0.7}
-              hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}>
-              <Text style={styles.callGlyph}>▷</Text>
-            </TouchableOpacity>
-            <View style={styles.callDivider} />
-            <TouchableOpacity
-              onPress={() => {
-                haptic('medium');
-                if (isCorom && callMembers.length > 0) {
-                  startCoromCall(chatId, title, callMembers);
-                } else if (!isCorom && peer?.id) {
-                  startCall({ id: peer.id, name: title }, chatId);
-                }
-              }}
-              accessibilityLabel="Voice call"
-              activeOpacity={0.7}
-              hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}>
-              <Text style={styles.callGlyph}>◈</Text>
-            </TouchableOpacity>
-          </View>
+        {(isCorom && callMembers.length > 0) || (!isCorom && callPeer?.id) ? (
+          <CallMenuButton
+            disabled={callMembers.length === 0 && !callPeer?.id}
+            onVoice={() => {
+              haptic('medium');
+              if (isCorom && callMembers.length > 0) {
+                startCoromCall(chatId, title, callMembers);
+              } else if (callPeer?.id) {
+                startCall(
+                  { id: callPeer.id, name: title, photo: callPeer.photoUrl ?? null },
+                  chatId,
+                  'voice'
+                );
+              }
+            }}
+            onVideo={() => {
+              haptic('medium');
+              if (isCorom && callMembers.length > 0) {
+                // A group call starts on audio; members can request video once
+                // the mesh is up.
+                startCoromCall(chatId, title, callMembers);
+              } else if (callPeer?.id) {
+                startCall(
+                  { id: callPeer.id, name: title, photo: callPeer.photoUrl ?? null },
+                  chatId,
+                  'video'
+                );
+              }
+            }}
+          />
         ) : null}
       </LinearGradient>
+
+      {/* Multi-select bar: pick messages, then forward them in one go. */}
+      {selecting ? (
+        <View style={styles.selectBar}>
+          <Pressable onPress={exitSelection} hitSlop={10} style={styles.selectClose}>
+            <Text style={styles.selectCloseGlyph}>×</Text>
+          </Pressable>
+          <Text style={styles.selectTitle}>
+            {selecting.size === 0 ? 'Select messages' : `${selecting.size} selected`}
+          </Text>
+          <Pressable
+            onPress={() =>
+              openForward(
+                [...selecting]
+                  .map(id => messageById.get(id))
+                  .filter((message): message is Message => !!message)
+              )
+            }
+            disabled={selecting.size === 0}
+            style={[styles.selectAction, selecting.size === 0 && styles.selectActionOff]}>
+            <Text style={styles.selectActionText}>FORWARD</Text>
+          </Pressable>
+        </View>
+      ) : null}
 
       <KeyboardAvoidingView
         style={styles.flex}
@@ -1495,6 +2097,14 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           onContentSizeChange={onContentSizeChange}
           onScroll={onListScroll}
           scrollEventThrottle={16}
+          // Rows below the fold have no measured height yet; approximate so a
+          // quote jump still lands close, then the next frame corrects it.
+          onScrollToIndexFailed={info =>
+            listRef.current?.scrollToOffset({
+              offset: Math.max(0, info.averageItemLength * info.index),
+              animated: true,
+            })
+          }
         />
         {/* Floating Voice Recording Orb */}
         {recording && (
@@ -1508,18 +2118,58 @@ export default function ChatRoomScreen({ route, navigation }: any) {
 
         {/* Floating glass composer: the translucent bar fades out at its top
             edge so messages scroll underneath it instead of stopping above it. */}
+        <EmojiPanel
+          visible={emojiOpen}
+          composerHeight={composerHeight}
+          onEmoji={insertEmoji}
+          onBackspace={backspaceDraft}
+          onSticker={sendSticker}
+          onClose={() => setEmojiOpen(false)}
+          packs={stickerPacks}
+          onCustomSticker={sendCreatedSticker}
+          onCreateSticker={() => {
+            setEmojiOpen(false);
+            navigation.navigate('StickerStudio', { chatId });
+          }}
+          onOpenPacks={() => {
+            setEmojiOpen(false);
+            navigation.navigate('StickerPacks');
+          }}
+        />
         {micHint ? (
           <View style={styles.micHint} pointerEvents="none">
             <Text style={styles.micHintText}>{micHint}</Text>
           </View>
         ) : null}
         <LinearGradient
-          colors={gradients.glassBar}
+          colors={gradients.chatBar}
           locations={[0, 0.55, 1]}
           start={{ x: 0, y: 0 }}
           end={{ x: 0, y: 1 }}
           style={[styles.composer, { paddingBottom: 12 + Math.max(bottomInset, 16) }]}
           pointerEvents="box-none">
+          {editing || replyTarget ? (
+            <View style={styles.quoteBar}>
+              <View style={styles.quoteBarAccent} />
+              <View style={styles.quoteBarBody}>
+                <Text style={styles.quoteBarLabel} numberOfLines={1}>
+                  {editing
+                    ? 'EDITING'
+                    : `REPLYING TO ${nameFor(replyTarget?.senderId ?? '').toUpperCase()}`}
+                </Text>
+                <Text style={styles.quoteBarText} numberOfLines={1}>
+                  {editing ? editing.text : replySnippet}
+                </Text>
+              </View>
+              <Pressable
+                onPress={editing ? cancelEdit : cancelReply}
+                hitSlop={10}
+                style={styles.quoteBarClose}>
+                <Text style={styles.quoteBarCloseGlyph}>×</Text>
+              </Pressable>
+            </View>
+          ) : null}
+          <View style={styles.composerRow}>
           {supportsMedia && !recording && (
             <TouchableOpacity
               style={styles.attach}
@@ -1535,11 +2185,14 @@ export default function ChatRoomScreen({ route, navigation }: any) {
           )}
           <View style={styles.inputWrap}>
             <TextInput
+              ref={inputRef}
               style={styles.input}
               value={draft}
               onChangeText={onDraftChange}
               onFocus={() => {
                 stickToBottom.current = true;
+                // Typing takes over the bottom of the screen from the panel.
+                setEmojiOpen(false);
                 setTimeout(scrollToLatest, 300);
               }}
               placeholder={recording ? 'Recording voice note...' : 'Type here..'}
@@ -1547,15 +2200,16 @@ export default function ChatRoomScreen({ route, navigation }: any) {
               editable={!recording}
               multiline
             />
-            {supportsMedia && !recording ? (
+            {!recording ? (
               <TouchableOpacity
                 style={styles.inputIcon}
                 onPress={() => {
                   haptic('light');
                   Keyboard.dismiss();
-                  setMediaSheet(true);
+                  setEmojiOpen(open => !open);
                 }}
                 accessibilityLabel="Stickers and emoji"
+                accessibilityState={{ expanded: emojiOpen }}
                 activeOpacity={0.7}>
                 <View style={styles.smiley}>
                   <View style={styles.smileyEyes}>
@@ -1580,52 +2234,38 @@ export default function ChatRoomScreen({ route, navigation }: any) {
                   start={{ x: 0, y: 0 }}
                   end={{ x: 1, y: 1 }}
                   style={styles.send}>
-                  <Text style={styles.sendGlyph}>↑</Text>
+                  <Text style={styles.sendGlyph}>{editing ? '✓' : '↑'}</Text>
                 </LinearGradient>
               </Animated.View>
             </TouchableOpacity>
           ) : (
-            <View style={[styles.actionPill, recording && styles.micRecording]}>
-              {supportsMedia ? (
-                <TouchableOpacity
-                  style={styles.actionBtn}
-                  onPress={() => {
-                    haptic('light');
-                    Keyboard.dismiss();
-                    setMediaSheet(true);
-                  }}
-                  accessibilityLabel="Camera"
-                  activeOpacity={0.8}>
-                  <View style={styles.camera}>
-                    <View style={styles.cameraLens} />
-                  </View>
-                </TouchableOpacity>
-              ) : null}
-              {/* Hold to record, slide left to cancel (the original gesture).
-                  The pan responder owns the press, so it must wrap a View, not
-                  a TouchableOpacity — onPress would fire on release as well. */}
-              <View
-                style={[styles.actionBtn, cancelArmed && styles.micArmed]}
-                {...(supportsVoice ? micGesture.panHandlers : {})}
-                accessible
-                accessibilityRole="button"
-                accessibilityLabel="Hold to record a voice note, slide left to cancel"
-                accessibilityActions={[
-                  { name: 'activate', label: recording ? 'Send voice note' : 'Start recording' },
-                ]}
-                onAccessibilityAction={event => {
-                  if (event.nativeEvent.actionName !== 'activate') return;
-                  if (recording) void finishRecording(false);
-                  else void onMicPress();
-                }}>
-                {supportsVoice ? (
-                  <MicIcon color={'#FFFFFF'} />
-                ) : (
-                  <Text style={styles.actionGlyph}>◈</Text>
-                )}
-              </View>
+            /* One circular mic, the same 44 dp the "+" on the left uses, so the
+               two ends of the bar balance. Hold to record, slide left to cancel
+               (the original gesture). The pan responder owns the press, so it
+               must wrap a View, not a TouchableOpacity — onPress would fire on
+               release as well. */
+            <View
+              style={[styles.micBtn, cancelArmed && styles.micArmed]}
+              {...(supportsVoice ? micGesture.panHandlers : {})}
+              accessible
+              accessibilityRole="button"
+              accessibilityLabel="Hold to record a voice note, slide left to cancel"
+              accessibilityActions={[
+                { name: 'activate', label: recording ? 'Send voice note' : 'Start recording' },
+              ]}
+              onAccessibilityAction={event => {
+                if (event.nativeEvent.actionName !== 'activate') return;
+                if (recording) void finishRecording(false);
+                else void onMicPress();
+              }}>
+              {supportsVoice ? (
+                <MicIcon color={cancelArmed ? colors.onError : colors.onPrimary} />
+              ) : (
+                <Text style={[styles.micGlyph, cancelArmed && styles.micGlyphArmed]}>◈</Text>
+              )}
             </View>
           )}
+          </View>
         </LinearGradient>
       </KeyboardAvoidingView>
 
@@ -1674,40 +2314,50 @@ export default function ChatRoomScreen({ route, navigation }: any) {
               ? `${
                   actionTarget.karaoke ? 'Karaoke' : 'Neural Drop'
                 } · ${formatDuration(actionTarget.audioDurationMs ?? 0)}`
+              : actionTarget.kind === 'sticker'
+              ? 'Sticker'
+              : actionTarget.kind === 'call'
+              ? 'Call log'
               : actionTarget.kind === 'image' || actionTarget.kind === 'video'
               ? `${mediaLabel(actionTarget)}${actionTarget.musicTitle ? ` · ♪ ${actionTarget.musicTitle}` : ''}`
               : actionTarget.text
             : ''
         }
         kind={actionTarget?.kind ?? 'text'}
+        onMakeSticker={
+          actionTarget && actionTarget.kind === 'image'
+            ? () => makeStickerFrom(actionTarget)
+            : undefined
+        }
         karaoke={!!actionTarget?.karaoke}
         mine={actionTarget?.senderId === user?.id}
         deleted={!!actionTarget?.deletedAt}
-        canForward={!!actionTarget}
+        canForward={!!actionTarget && !actionTarget.pending && !actionTarget.failed}
         onClose={closeActions}
+        onReact={actionReady ? emoji => reactTo(actionTarget!, emoji) : undefined}
+        myReaction={actionTarget ? myReactionOf(actionTarget) : null}
+        onRemoveReaction={
+          actionReady
+            ? () => {
+                const current = actionTarget ? myReactionOf(actionTarget) : null;
+                if (actionTarget && current) reactTo(actionTarget, current);
+              }
+            : undefined
+        }
+        onReply={actionReady ? () => startReply(actionTarget!) : undefined}
+        onEdit={canEditTarget ? () => startEdit(actionTarget!) : undefined}
+        onSelect={actionReady ? () => startSelection(actionTarget!) : undefined}
         onDeleteForMe={deleteForMe}
         onDeleteForEveryone={deleteForEveryone}
         onForward={() => {
-          // Open a picker for target chat
-          const chatIds = Object.keys(navigation?.state?.routes ?? {}).filter(
-            route => route !== 'ChatRoomScreen'
-          );
-          if (chatIds.length === 0) {
-            Alert.alert('No chats available', 'Forward the message to an existing chat.');
-            return;
-          }
-          Alert.alert(
-            'Forward message',
-            `Forward to which chat?\n\nAvailable chats: ${chatIds.join('\n')}`,
-            [
-              {
-                text: 'Cancel',
-                onPress: () => {},
-                style: 'cancel'
-              }
-            ]
-          );
+          if (actionTarget) openForward([actionTarget]);
         }}
+      />
+      <ForwardSheet
+        visible={!!forwarding}
+        messages={forwarding ?? EMPTY_FORWARDS}
+        onClose={() => setForwarding(null)}
+        onForward={forwardTo}
       />
     </SafeAreaView>
   );
@@ -1715,56 +2365,62 @@ export default function ChatRoomScreen({ route, navigation }: any) {
 
 const makeStyles = ({ colors }: ResolvedTheme) =>
   StyleSheet.create({
-    safe: { flex: 1, backgroundColor: colors.bg },
+    safe: { flex: 1, backgroundColor: colors.chatBackground },
     flex: { flex: 1 },
+    // Solid bar over the cool chat page; the gradient above it is only there so
+    // a photo wallpaper fades out instead of stopping at a hard edge.
     header: {
       flexDirection: 'row',
       alignItems: 'center',
       paddingVertical: 10,
       borderBottomWidth: 1,
-      borderBottomColor: colors.border,
-      backgroundColor: colors.bg,
+      borderBottomColor: colors.outline,
+      backgroundColor: colors.chatBar,
     },
+    // Reference: light 40 dp chips in the bar, not chunky buttons.
     backPill: {
-      width: 44,
-      height: 44,
-      borderRadius: 22,
-      borderWidth: 1,
-      borderColor: colors.border,
-      backgroundColor: colors.bg,
-      alignItems: 'center',
-      justifyContent: 'center',
-      marginLeft: 12,
-    },
-    backGlyph: { color: colors.text, fontSize: 26, lineHeight: 30, marginTop: -2 },
-    headerBody: { flex: 1, flexDirection: 'row', alignItems: 'center', marginLeft: 10 },
-    headerText: { marginLeft: 10, flex: 1 },
-    headerTitle: { color: colors.text, fontSize: 17, fontWeight: '700', letterSpacing: 0.1 },
-    headerSub: { color: colors.subtext, fontSize: 12, marginTop: 1 },
-    headerSubTyping: { color: colors.warning, fontSize: 12, marginTop: 1, fontStyle: 'italic' },
-    gameButton: {
       width: 40,
       height: 40,
       borderRadius: 20,
       borderWidth: 1,
-      borderColor: colors.border,
+      borderColor: colors.outline,
+      backgroundColor: colors.chatBar,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginLeft: 12,
+    },
+    backGlyph: { color: colors.onSurface, fontSize: 24, lineHeight: 28, marginTop: -2 },
+    headerBody: { flex: 1, flexDirection: 'row', alignItems: 'center', marginLeft: 10 },
+    headerText: { marginLeft: 10, flex: 1 },
+    headerTitle: { color: colors.onSurface, fontSize: 16, fontWeight: '600', letterSpacing: 0.1 },
+    headerSub: { color: colors.onSurfaceMuted, fontSize: 12, marginTop: 1 },
+    headerSubTyping: { color: colors.warning, fontSize: 12, marginTop: 1, fontStyle: 'italic' },
+    gameButton: {
+      width: 36,
+      height: 36,
+      borderRadius: 18,
+      borderWidth: 1,
+      borderColor: colors.outline,
       alignItems: 'center',
       justifyContent: 'center',
       marginRight: 8,
     },
-    gameGlyph: { color: colors.subtext, fontSize: 16 },
+    gameGlyph: { color: colors.onSurfaceMuted, fontSize: 15 },
     callPill: {
       flexDirection: 'row',
       alignItems: 'center',
-      height: 40,
-      borderRadius: 20,
-      borderWidth: 1.5,
-      borderColor: colors.success,
+      height: 36,
+      borderRadius: 18,
+      borderWidth: 1,
+      borderColor: colors.outline,
       paddingHorizontal: 2,
       marginRight: 14,
     },
-    callGlyph: { color: colors.success, fontSize: 16, paddingHorizontal: 8 },
-    callDivider: { width: 1, height: 18, backgroundColor: colors.border },
+    // Emoji ink: the glyph carries its own colour, so this only sets scale. The
+    // handset emoji (📞) is black and disappears on the navy bar; the classic
+    // red telephone (☎️) reads on both the white and the slate bar.
+    callGlyph: { fontSize: 17, paddingHorizontal: 6 },
+    callDivider: { width: 1, height: 16, backgroundColor: colors.outline },
     listContent: {
       flexGrow: 1,
       paddingVertical: 10,
@@ -1774,7 +2430,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
     avatarSlot: { marginHorizontal: 6, marginBottom: 2 },
     rowLeft: { justifyContent: 'flex-start' },
     rowRight: { justifyContent: 'flex-end' },
-    bubblePress: { maxWidth: '80%' },
+    bubblePress: { maxWidth: '100%' },
     bubblePressed: { opacity: 0.72 },
     bubble: {
       maxWidth: '100%',
@@ -1792,7 +2448,38 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       borderColor: colors.borderGlow,
       borderTopLeftRadius: 6,
     },
-    bubbleText: { fontSize: 16, color: colors.text, lineHeight: 22, letterSpacing: 0.2 },
+    // Ink is applied per bubble (sent vs received) in the renderer.
+    bubbleText: { fontSize: 16, lineHeight: 22, letterSpacing: 0.2 },
+    // Stickers: the emoji is the message, so it fills the space a bubble would.
+    bubbleSticker: {
+      backgroundColor: 'transparent',
+      borderWidth: 0,
+      paddingHorizontal: 2,
+      paddingTop: 2,
+      paddingBottom: 0,
+    },
+    bubbleCustomSticker: {
+      backgroundColor: 'transparent',
+      borderWidth: 0,
+      paddingHorizontal: 0,
+      paddingTop: 0,
+      paddingBottom: 0,
+    },
+    callLogRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 168 },
+    callLogIcon: {
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: 'rgba(91, 192, 190, 0.16)',
+    },
+    callLogIconMissed: { backgroundColor: 'rgba(255, 90, 114, 0.16)' },
+    callLogCopy: { flex: 1 },
+    callLogTitle: { fontSize: 14, fontWeight: '700' },
+    callLogSub: { fontSize: 11.5, marginTop: 1, opacity: 0.75 },
+    customStickerImage: { width: 148, height: 148 },
+    stickerText: { fontSize: 46, lineHeight: 54, letterSpacing: 0 },
     senderName: {
       color: colors.accent,
       fontSize: 11.5,
@@ -1813,7 +2500,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       borderColor: colors.borderGlow,
     },
     bubbleTombstone: {
-      borderColor: 'rgba(30, 45, 66, 0.85)',
+      borderColor: withAlpha(colors.outline, 0.8),
       shadowOpacity: 0,
       elevation: 0,
     },
@@ -1833,7 +2520,8 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       alignSelf: 'stretch',
       marginTop: 4,
     },
-    metaTime: { fontSize: 10.5, color: colors.subtext, opacity: 0.9 },
+    // Colour is the bubble ink at 72%, applied in the renderer.
+    metaTime: { fontSize: 10.5 },
     micHint: {
       marginHorizontal: 16,
       marginBottom: 8,
@@ -1845,40 +2533,42 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       borderColor: colors.border,
     },
     micHintText: { ...TYPOGRAPHY.caption, color: colors.text },
-    tick: { fontSize: 11, color: colors.subtext },
-    tickRead: { color: colors.accent },
-    tickFailed: { color: colors.danger, opacity: 0.95 },
-    tickDeleted: { color: colors.subtext, opacity: 0.7 },
+    tick: { fontSize: 11 },
+    tickRead: { color: colors.tick },
+    tickFailed: { color: colors.errorText, opacity: 0.95 },
+    tickDeleted: { color: colors.onSurfaceMuted, opacity: 0.7 },
     dividerWrap: {
       flexDirection: 'row',
       alignItems: 'center',
-      marginVertical: 16,
+      justifyContent: 'center',
+      marginVertical: 14,
       paddingHorizontal: 8,
     },
-    dividerLine: { flex: 1, height: 1, backgroundColor: colors.border },
-    dividerText: {
-      color: colors.subtext,
-      fontSize: 11.5,
-      fontWeight: '600',
+    dividerChip: {
       paddingHorizontal: 12,
+      paddingVertical: 5,
+      borderRadius: 12,
+      // Reference: a small white/navy chip, lighter than the bubbles.
+      backgroundColor: withAlpha(colors.chatBar, 0.9),
+      borderWidth: 1,
+      borderColor: withAlpha(colors.outline, 0.7),
     },
+    dividerText: { color: colors.onSurfaceMuted, fontSize: 11.5, fontWeight: '700' },
     composer: {
       position: 'absolute',
       left: 0,
       right: 0,
       bottom: 0,
-      flexDirection: 'row',
-      alignItems: 'flex-end',
       paddingHorizontal: 12,
-      paddingTop: 16,
+      paddingTop: 12,
     },
     inputWrap: {
       flex: 1,
       flexDirection: 'row',
       alignItems: 'flex-end',
-      backgroundColor: colors.panel,
+      backgroundColor: colors.surface,
       borderWidth: 1,
-      borderColor: colors.border,
+      borderColor: colors.outline,
       borderRadius: 22,
       paddingLeft: 14,
       paddingRight: 4,
@@ -1918,8 +2608,8 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       borderBottomLeftRadius: 4,
       borderBottomRightRadius: 4,
     },
-    sendWrap: { marginLeft: 8, borderRadius: 23, ...glow(colors.success, 12, 0.4) },
-    sendWrapHot: { ...glow(colors.success, 18, 0.7) },
+    sendWrap: { marginLeft: 8, borderRadius: 23, ...glow(colors.primary, 12, 0.4) },
+    sendWrapHot: { ...glow(colors.primary, 18, 0.7) },
     send: {
       width: 46,
       height: 46,
@@ -1927,8 +2617,8 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       alignItems: 'center',
       justifyContent: 'center',
     },
-    sendGlyph: { color: '#FFFFFF', fontSize: 22, fontWeight: '800', marginTop: -2 },
-    micRecording: { ...glow(colors.danger, 18, 0.8) },
+    sendGlyph: { color: colors.onPrimary, fontSize: 22, fontWeight: '800', marginTop: -2 },
+
     attach: {
       width: 44,
       height: 44,
@@ -1936,40 +2626,23 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       marginRight: 8,
       alignItems: 'center',
       justifyContent: 'center',
-      backgroundColor: colors.success,
+      backgroundColor: colors.primary,
     },
-    attachGlyph: { color: '#FFFFFF', fontSize: 26, fontWeight: '300', marginTop: -3 },
-    actionPill: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      height: 46,
-      borderRadius: 23,
-      marginLeft: 8,
-      paddingHorizontal: 4,
-      backgroundColor: colors.success,
-    },
-    actionBtn: { width: 34, height: 42, alignItems: 'center', justifyContent: 'center' },
-    actionGlyph: { color: '#FFFFFF', fontSize: 16 },
-    micArmed: {
-      backgroundColor: withAlpha(colors.danger, 0.35),
+    attachGlyph: { color: colors.onPrimary, fontSize: 26, fontWeight: '300', marginTop: -3 },
+    // The mic is the mirror of `attach`: same 44 dp circle, same teal fill,
+    // same navy glyph, so the two ends of the composer read as a pair.
+    micBtn: {
+      width: 44,
+      height: 44,
       borderRadius: 22,
-    },
-    camera: {
-      width: 20,
-      height: 14,
-      borderRadius: 3,
-      borderWidth: 1.6,
-      borderColor: '#FFFFFF',
+      marginLeft: 8,
       alignItems: 'center',
       justifyContent: 'center',
+      backgroundColor: colors.primary,
     },
-    cameraLens: {
-      width: 6,
-      height: 6,
-      borderRadius: 3,
-      borderWidth: 1.6,
-      borderColor: '#FFFFFF',
-    },
+    micArmed: { backgroundColor: colors.error },
+    micGlyph: { color: colors.onPrimary, fontSize: 16 },
+    micGlyphArmed: { color: colors.onError },
     sendIdle: { opacity: 0.28, shadowOpacity: 0, elevation: 0 },
     mic: { width: 16, height: 21, alignItems: 'center' },
     micCapsule: { width: 7, height: 11, borderRadius: 4 },
@@ -1984,38 +2657,6 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       borderBottomRightRadius: 8,
     },
     micStem: { position: 'absolute', top: 14, width: 2, height: 5, borderRadius: 1 },
-    // Recording state of the composer field.
-    recordingBar: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      borderColor: 'rgba(255, 77, 109, 0.45)',
-      backgroundColor: 'rgba(28, 14, 22, 0.82)',
-      minHeight: 44,
-      paddingVertical: 10,
-    },
-    recDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: colors.danger },
-    recTime: {
-      color: colors.text,
-      fontSize: 14,
-      marginLeft: 10,
-      fontVariant: ['tabular-nums'],
-      letterSpacing: 0.5,
-    },
-    meter: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      height: 24,
-      marginLeft: 14,
-    },
-    meterBar: {
-      width: 3,
-      borderRadius: 2,
-      backgroundColor: colors.accent,
-      marginRight: 3,
-      opacity: 0.9,
-    },
-    recHint: { marginLeft: 'auto', color: colors.subtext, fontSize: 11, letterSpacing: 0.3 },
-    recHintCancel: { color: colors.danger, fontWeight: '700' },
     // Three chevrons read as forward motion; the trail fades so the eye lands on
     // the leading arrow. Tucked tight with negative letter spacing.
     chevrons: {
@@ -2026,7 +2667,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       marginTop: -8,
     },
     chevron: {
-      color: colors.bg,
+      color: colors.onPrimary,
       fontSize: 48,
       lineHeight: 52,
       fontWeight: '900',
@@ -2035,4 +2676,117 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
     },
     chevronMid: { opacity: 0.72 },
     chevronTrail: { opacity: 0.45 },
+
+    // Swipe-to-reply carrier and the column that also holds the quote card
+    // and the reaction chips.
+    bubbleSwipe: { maxWidth: '100%' },
+    bubbleColumn: { flexShrink: 1, maxWidth: '80%' },
+    columnRight: { alignItems: 'flex-end' },
+    columnLeft: { alignItems: 'flex-start' },
+    bubbleHighlight: { borderColor: colors.primary, borderWidth: 1.5 },
+    forwardedRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 3 },
+    forwardedGlyph: { fontSize: 11, marginRight: 4 },
+    forwardedLabel: { fontSize: 11, fontStyle: 'italic', letterSpacing: 0.2 },
+    quote: {
+      borderLeftWidth: 3,
+      borderRadius: 8,
+      paddingHorizontal: 8,
+      paddingVertical: 5,
+      marginBottom: 5,
+    },
+    quoteName: { fontSize: 11.5, fontWeight: '700', marginBottom: 1 },
+    quoteText: { fontSize: 12.5, lineHeight: 16 },
+    // Not pulled up under the bubble: the overlap made the bubble's own
+    // Pressable eat taps on the chip's top half.
+    reactionsRow: { flexDirection: 'row', marginTop: 3, marginHorizontal: 4, zIndex: 2 },
+    selfEnd: { alignSelf: 'flex-end' },
+    selfStart: { alignSelf: 'flex-start' },
+    reactionChip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: 7,
+      paddingVertical: 3,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: colors.outline,
+      backgroundColor: colors.surface,
+      marginRight: 4,
+    },
+    reactionChipMine: { borderColor: colors.primary },
+    reactionEmoji: { fontSize: 13 },
+    reactionCount: { color: colors.subtext, fontSize: 11, marginLeft: 3, fontWeight: '700' },
+    editedLabel: { fontSize: 10, fontStyle: 'italic', marginLeft: 4 },
+    metaClock: { flexDirection: 'row', alignItems: 'center' },
+
+    // Multi-select bar under the header.
+    selectBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      backgroundColor: colors.chatBar,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.outline,
+    },
+    selectClose: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center' },
+    selectCloseGlyph: { color: colors.onSurface, fontSize: 22, lineHeight: 24 },
+    selectTitle: {
+      flex: 1,
+      color: colors.onSurface,
+      fontSize: 14,
+      fontWeight: '700',
+      marginLeft: 6,
+    },
+    selectAction: {
+      paddingHorizontal: 14,
+      paddingVertical: 7,
+      borderRadius: 12,
+      backgroundColor: colors.primary,
+    },
+    selectActionOff: { opacity: 0.35 },
+    selectActionText: {
+      color: colors.onPrimary,
+      fontSize: 11,
+      fontWeight: '800',
+      letterSpacing: 1.6,
+    },
+    selectDot: {
+      width: 22,
+      height: 22,
+      borderRadius: 11,
+      borderWidth: 1.5,
+      borderColor: colors.outline,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginRight: 8,
+      marginBottom: 4,
+    },
+    selectDotOn: { backgroundColor: colors.primary, borderColor: colors.primary },
+    selectTick: { color: colors.onPrimary, fontSize: 13, fontWeight: '900' },
+
+    // Reply / edit bar above the composer input.
+    composerRow: { flexDirection: 'row', alignItems: 'flex-end' },
+    quoteBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      marginBottom: 8,
+      paddingRight: 8,
+      borderRadius: 12,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.outline,
+      overflow: 'hidden',
+    },
+    quoteBarAccent: { width: 3, alignSelf: 'stretch', backgroundColor: colors.primary },
+    quoteBarBody: { flex: 1, paddingHorizontal: 10, paddingVertical: 7 },
+    quoteBarLabel: {
+      color: colors.accent,
+      fontSize: 9.5,
+      fontWeight: '800',
+      letterSpacing: 1.4,
+      marginBottom: 2,
+    },
+    quoteBarText: { color: colors.text, fontSize: 13 },
+    quoteBarClose: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center' },
+    quoteBarCloseGlyph: { color: colors.subtext, fontSize: 21, lineHeight: 23 },
   });

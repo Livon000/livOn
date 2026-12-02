@@ -313,7 +313,7 @@ export function VoiceBubble({ message, mine, user, onRetry }: Props) {
             trackWidth.current = e.nativeEvent.layout.width || trackWidth.current;
           }}>
           <NeonSpectrum
-            mono={colors.success}
+            mono={colors.tick}
             values={envelope}
             progress={ratio}
             playing={playing}
@@ -360,15 +360,15 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       borderColor: colors.borderGlow,
     },
     playHot: {
-      borderColor: colors.success,
-      backgroundColor: withAlpha(colors.success, 0.14),
-      ...glow(colors.success, 10, 0.5),
+      borderColor: colors.tick,
+      backgroundColor: withAlpha(colors.tick, 0.14),
+      ...glow(colors.tick, 10, 0.5),
     },
     playFailed: { borderColor: colors.danger, backgroundColor: withAlpha(colors.danger, 0.1) },
     playGlyph: { color: colors.accent, fontSize: 15, marginLeft: 2 },
     playGlyphFailed: { color: colors.danger, fontSize: 18, marginLeft: 0 },
     pause: { flexDirection: 'row' },
-    pauseBar: { width: 3, height: 13, borderRadius: 1.5, backgroundColor: colors.success, marginHorizontal: 2 },
+    pauseBar: { width: 3, height: 13, borderRadius: 1.5, backgroundColor: colors.tick, marginHorizontal: 2 },
     scrubArea: { alignSelf: 'stretch' },
     body: { flex: 1 },
     footer: {
@@ -382,7 +382,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       fontSize: 9,
       fontWeight: '700',
       letterSpacing: 1.4,
-      color: colors.success,
+      color: colors.tick,
       opacity: 0.72,
     },
     captionLive: { opacity: 1 },

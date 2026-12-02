@@ -9,6 +9,8 @@
  */
 import { create } from 'zustand';
 
+import type { CallMode, CallQuality, UpgradeStage } from './callMachine';
+
 export type CallPhase =
   | 'idle'
   | 'ringOut'
@@ -17,7 +19,7 @@ export type CallPhase =
   | 'inCall'
   | 'failed';
 
-export type CallPeer = { id: string; name: string };
+export type CallPeer = { id: string; name: string; photo?: string | null };
 
 export type CallState = {
   phase: CallPhase;
@@ -59,6 +61,30 @@ export type CallState = {
    */
   minimized: boolean;
 
+  /* ── video ────────────────────────────────────────────────────────── */
+  /** Media actually running on the wire. */
+  mode: CallMode;
+  /** What the call was dialled as / rang as, kept for the log + seal copy. */
+  incomingMode: CallMode;
+  /** True while this phone publishes a camera track. */
+  cameraOn: boolean;
+  /** Front (`user`) or back (`environment`) camera. */
+  frontCamera: boolean;
+  /** True when the peer is publishing video right now. */
+  remoteVideo: boolean;
+  /** `RTCView` source for the remote video, keyed like `peerLevels`. */
+  remoteStreams: Record<string, string>;
+  /** Local preview URL, so the self-view is the same stream we send. */
+  localStreamUrl: string | null;
+  /** Adaptive quality, from WebRTC stats. */
+  quality: CallQuality;
+  /** True while ICE is re-establishing after a network blip. */
+  reconnecting: boolean;
+  /** Voice → video handshake state. */
+  upgrade: UpgradeStage;
+  /** Set when a permission forced a downgrade, shown once in the call UI. */
+  notice: string | null;
+
   /** EMA-smoothed levels (0..1) keyed by participant id. */
   peerLevels: Record<string, number>;
   selfLevel: number;
@@ -85,6 +111,17 @@ const initial = {
   startedAt: null as number | null,
   error: null as string | null,
   minimized: false,
+  mode: 'voice' as CallMode,
+  incomingMode: 'voice' as CallMode,
+  cameraOn: false,
+  frontCamera: true,
+  remoteVideo: false,
+  remoteStreams: {} as Record<string, string>,
+  localStreamUrl: null as string | null,
+  quality: 'good' as CallQuality,
+  reconnecting: false,
+  upgrade: 'idle' as UpgradeStage,
+  notice: null as string | null,
   peerLevels: {} as Record<string, number>,
   selfLevel: 0,
 };
@@ -93,7 +130,14 @@ export const useCallStore = create<CallState>(set => ({
   ...initial,
   setCall: patch => set(patch),
   reset: () =>
-    set({ ...initial, peers: [], peerLevels: {}, selfLevel: 0, ringingPeers: {} }),
+    set({
+      ...initial,
+      peers: [],
+      peerLevels: {},
+      selfLevel: 0,
+      ringingPeers: {},
+      remoteStreams: {},
+    }),
 }));
 
 /** Imperative snapshot access for the engine. */

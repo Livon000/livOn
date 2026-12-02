@@ -445,10 +445,10 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       paddingVertical: 14,
       borderRadius: 14,
       alignItems: 'center',
-      backgroundColor: colors.accent,
-      ...glow(colors.accent, 12, 0.6),
+      backgroundColor: colors.primary,
+      ...glow(colors.primary, 12, 0.6),
     },
-    primaryText: { color: colors.bg, fontSize: 12.5, fontWeight: '800', letterSpacing: 1.5 },
+    primaryText: { color: colors.onPrimary, fontSize: 12.5, fontWeight: '800', letterSpacing: 1.5 },
     secondaryBtn: {
       marginTop: 14,
       paddingVertical: 13,

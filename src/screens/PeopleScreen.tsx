@@ -8,11 +8,22 @@ import { subscribeToPresence, type PresenceState } from '../socket';
 import { Avatar, SearchIcon } from '../ui';
 import { AvatarSilhouette } from '../call/AvatarSilhouette';
 import {
+  FONTS,
   TYPOGRAPHY,
   useThemeColors,
   useThemedStyles,
   type ResolvedTheme,
 } from '../theme';
+
+/**
+ * Subtitle for someone who has not written an about line.
+ *
+ * The row used to fall back to the contact's email, so the first person in the
+ * list showed "name@gmail.com" while everyone else showed this sentence. Email
+ * is an account detail, not a status line: it belongs on the profile, not in a
+ * directory other people scroll through.
+ */
+const DEFAULT_ABOUT = 'Hey there! I am using livOn';
 
 export default function PeopleScreen({ navigation }: any) {
   const colors = useThemeColors();
@@ -64,10 +75,10 @@ export default function PeopleScreen({ navigation }: any) {
         <Avatar user={item} size={48} />
         <View style={styles.rowBody}>
           <Text style={styles.name} numberOfLines={1}>
-            {item.name?.trim() || item.email || 'Unnamed'}
+            {item.name?.trim() || 'livOn member'}
           </Text>
           <Text style={styles.about} numberOfLines={1}>
-            {item.about || item.email || item.phone}
+            {item.about?.trim() || DEFAULT_ABOUT}
           </Text>
         </View>
         {ready ? (
@@ -83,7 +94,6 @@ export default function PeopleScreen({ navigation }: any) {
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.header}>
-        <Text style={styles.greeting}>Everyone on livOn</Text>
         <Text style={styles.title}>People</Text>
       </View>
 
@@ -127,46 +137,41 @@ export default function PeopleScreen({ navigation }: any) {
 const makeStyles = ({ colors }: ResolvedTheme) =>
   StyleSheet.create({
     safe: { flex: 1, backgroundColor: colors.bg },
-    header: { paddingHorizontal: 20, paddingTop: 6 },
-    greeting: { ...TYPOGRAPHY.greeting, color: colors.subtext },
-    title: { ...TYPOGRAPHY.display, color: colors.text, marginTop: 2 },
+    header: { paddingHorizontal: 20, paddingTop: 8 },
+    title: { fontFamily: FONTS.semibold, fontSize: 36, lineHeight: 44, letterSpacing: -0.5, color: colors.text, marginTop: 2 },
     searchWrap: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 9,
+      gap: 8,
       marginHorizontal: 20,
       marginTop: 16,
       paddingHorizontal: 16,
       minHeight: 48,
-      borderRadius: 24,
+      borderRadius: 20,
       borderWidth: 1,
-      borderColor: colors.border,
-      backgroundColor: colors.panel,
+      borderColor: colors.outline,
+      backgroundColor: colors.surface,
     },
-    search: { ...TYPOGRAPHY.body, flex: 1, color: colors.text, paddingVertical: 10 },
-    list: { paddingTop: 12, paddingBottom: 120 },
+    search: { ...TYPOGRAPHY.body, flex: 1, color: colors.onSurface, paddingVertical: 10 },
+    list: { paddingTop: 16, paddingBottom: 120 },
     errorWrap: { paddingHorizontal: 20, paddingTop: 10 },
     errorText: { ...TYPOGRAPHY.caption, color: colors.danger },
     row: {
       flexDirection: 'row',
       alignItems: 'center',
       paddingHorizontal: 20,
-      paddingVertical: 12,
+      paddingVertical: 16,
     },
     rowBody: { flex: 1, marginLeft: 14 },
     readyWrap: { alignItems: 'center', marginLeft: 10 },
-    readyLabel: {
-      ...TYPOGRAPHY.label,
-      fontSize: 9,
-      letterSpacing: 1,
-      color: colors.success,
-      marginTop: 3,
-    },
-    name: { ...TYPOGRAPHY.rowTitle, color: colors.text },
-    about: { ...TYPOGRAPHY.caption, color: colors.subtext, marginTop: 2 },
-    sep: { height: 1, backgroundColor: colors.border, marginLeft: 82 },
+    readyLabel: { fontSize: 11, color: colors.primaryText, fontWeight: '600', marginTop: 3 },
+    name: { fontFamily: FONTS.semibold, fontSize: 17, lineHeight: 22, letterSpacing: -0.2, color: colors.onSurface },
+    about: { fontSize: 14, color: colors.onSurfaceMuted, marginTop: 2 },
+    // RN has no calc(): the old width/probe never drew a line. Start the rule
+    // where the text starts (20 + 48 avatar + 14 gap) and run it to the margin.
+    sep: { height: StyleSheet.hairlineWidth, backgroundColor: colors.outline, marginLeft: 82, marginRight: 20 },
     empty: { alignItems: 'center', paddingHorizontal: 32, paddingTop: 60 },
-    emptyTitle: { ...TYPOGRAPHY.heading, color: colors.text },
+    emptyTitle: { fontFamily: FONTS.semibold, fontSize: 36, lineHeight: 44, letterSpacing: -0.5, color: colors.text },
     emptyText: {
       ...TYPOGRAPHY.caption,
       color: colors.subtext,

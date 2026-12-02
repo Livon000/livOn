@@ -34,6 +34,8 @@ import LivAiScreen from '../screens/LivAiScreen';
 import DonkeyScreen from '../screens/DonkeyScreen';
 import CallLayer from '../call/CallLayer';
 import CallHistoryScreen from '../screens/CallHistoryScreen';
+import StickerStudioScreen from '../screens/StickerStudioScreen';
+import StickerPacksScreen from '../screens/StickerPacksScreen';
 
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
@@ -44,6 +46,8 @@ function AppTabs() {
       screenOptions={{ headerShown: false }}
       tabBar={props => <FloatingTabBar {...props} />}>
       <Tab.Screen name="Chats" component={ChatsScreen} />
+      <Tab.Screen name="Coroms" component={CoromsScreen} />
+      <Tab.Screen name="LivAi" component={LivAiScreen} />
       <Tab.Screen name="Calls" component={CallHistoryScreen} />
       <Tab.Screen name="People" component={PeopleScreen} />
       <Tab.Screen name="Settings" component={SettingsScreen} />
@@ -105,7 +109,16 @@ export default function RootNavigator() {
         return;
       }
       if (/^livon:\/\/(liv-ai|style)\b/i.test(link)) {
-        runWhenReady(() => navigationRef.navigate('LivAi'));
+        // Liv AI is a tab now, so the deep link lands on the tab rather than
+        // pushing a second copy of the screen over the tab bar.
+        runWhenReady(() => navigationRef.navigate('Home', { screen: 'LivAi' }));
+        return;
+      }
+      const packLink = /^livon:\/\/sticker-pack\/([0-9a-f-]{36})\b/i.exec(link);
+      if (packLink) {
+        runWhenReady(() =>
+          navigationRef.navigate('StickerPacks', { token: packLink[1] })
+        );
         return;
       }
       if (isIncomingCallLink(link)) {
@@ -160,8 +173,17 @@ export default function RootNavigator() {
             <Stack.Screen name="ContactProfile" component={ContactProfileScreen} />
             <Stack.Screen name="Coroms" component={CoromsScreen} />
             <Stack.Screen name="CoromInvite" component={CoromInviteScreen} />
-            <Stack.Screen name="LivAi" component={LivAiScreen} />
             <Stack.Screen name="Donkey" component={DonkeyScreen} />
+            <Stack.Screen
+              name="StickerPacks"
+              component={StickerPacksScreen}
+              options={{ animation: 'slide_from_right' }}
+            />
+            <Stack.Screen
+              name="StickerStudio"
+              component={StickerStudioScreen}
+              options={{ animation: 'slide_from_bottom', presentation: 'fullScreenModal' }}
+            />
           </>
         ) : (
           <>

@@ -20,7 +20,7 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import type { EffectChoice, ThemeColors } from '../theme';
+import { withAlpha, type EffectChoice, type ThemeColors } from '../theme';
 
 type LiveEffect = Exclude<EffectChoice, 'none'>;
 
@@ -92,11 +92,19 @@ function buildParticles(effect: LiveEffect): Particle[] {
   });
 }
 
-/** Colour that stays visible on both light and dark wallpapers. */
+/**
+ * Colour that stays visible on both light and dark wallpapers.
+ *
+ * Rain used to be drawn in `text` at full strength, which on a photo wallpaper
+ * read as small black dashes — like an artifact rather than weather. Rain and
+ * snow are now translucent ink (rain fainter than snow), so both read as
+ * particles instead of dead pixels on either scheme.
+ */
 function tintFor(effect: LiveEffect, colors: ThemeColors): string {
-  if (effect === 'sparkles') return colors.accent;
-  if (effect === 'hearts') return colors.outgoing;
-  return colors.text;
+  if (effect === 'sparkles') return colors.accentHighlight;
+  if (effect === 'hearts') return colors.primary;
+  if (effect === 'rain') return withAlpha(colors.onSurface, 0.3);
+  return withAlpha(colors.onSurface, 0.55);
 }
 
 function ParticleView({

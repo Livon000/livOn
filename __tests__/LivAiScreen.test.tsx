@@ -36,7 +36,16 @@ let mounted: ReactTestRenderer.ReactTestRenderer[] = [];
 function render() {
   let tree: ReactTestRenderer.ReactTestRenderer | null = null;
   ReactTestRenderer.act(() => {
-    tree = ReactTestRenderer.create(<LivAiScreen navigation={{ goBack: jest.fn() }} />);
+    tree = ReactTestRenderer.create(
+      <LivAiScreen
+        navigation={{
+          goBack: jest.fn(),
+          // Liv AI is also a tab destination; the header hides its chevron there.
+          getState: () => ({ type: 'tab' }),
+          canGoBack: () => false,
+        }}
+      />
+    );
   });
   mounted.push(tree!);
   return tree!;

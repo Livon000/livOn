@@ -33,7 +33,7 @@ import { setPresenceFlags } from '../socket';
 import { onMicLevel, startMicMeter, stopMicMeter } from './micMeter';
 import { callState, useCallStore, type CallState, type CallPeer } from './callStore';
 import { resetCallAudio, setCallActive, setSpeakerphone } from './audioRoute';
-import { cancelCallNotification, showMissedCallNotification } from '../notifications';
+import { cancelCallNotification, getRingerMode, showMissedCallNotification } from '../notifications';
 import {
   finishCallRecord,
   markCallAnswered,
@@ -44,6 +44,17 @@ import { openChat } from '../navigation/openChat';
 import { currentIceServers, refreshIceServers } from './iceConfig';
 import { canWirePeer, rosterParticipants, shouldOffer } from './mesh';
 import { startRingback, stopRingback } from './ringback';
+import {
+  canRequestUpgrade,
+  qualityFrom,
+  resolveMediaIntent,
+  shouldPromptUpgrade,
+  upgradeStageAfter,
+  videoProfileFor,
+  type CallMode,
+  type CallQuality,
+} from './callMachine';
+import { ensureCameraPermission } from './permissions';
 
 const RING_TIMEOUT_MS = 60_000;
 /**
@@ -60,6 +71,8 @@ const MAX_COROM_PEERS = 4;
 
 let myUserId: string | null = null;
 let myName = '';
+/** Our own avatar URL, carried in the ring so the callee can show a face. */
+let myPhoto: string | null = null;
 let ringChannel: any = null;
 let callChannel: any = null;
 let remoteUnsub: (() => void) | null = null;
@@ -134,9 +147,21 @@ function set(patch: Partial<CallState>) {
 function syncRingback(phase: CallState['phase']) {
   if (phase === 'ringOut') {
     startRingback();
-  } else {
-    stopRingback();
+    return;
   }
+  if (phase === 'ringing') {
+    // The callee hears a ring tone only on a phone whose ringer is on; a
+    // silent or vibrating phone rings through vibration alone, exactly like
+    // the system dialer.
+    if (typeof getRingerMode !== 'function') return;
+    void getRingerMode()
+      .then(mode => {
+        if (mode === 'normal' && callState().phase === 'ringing') startRingback();
+      })
+      .catch(() => {});
+    return;
+  }
+  stopRingback();
 }
 
 async function setInCall(inCall: boolean) {
@@ -237,7 +262,10 @@ function destroyLinks() {
     }
   });
   links.clear();
-  localStream = null;
+  // A camera left running after the call is the worst kind of leak: the user
+  // is no longer in a call but the capture light stays on. Release every
+  // track explicitly before dropping the reference.
+  stopLocalTracks();
   callRoomPromise = null;
   mediaStarted = false;
   acceptedIds = new Set();
@@ -245,6 +273,7 @@ function destroyLinks() {
 }
 
 function teardownMedia() {
+  stopQualityMonitor();
   remoteUnsub?.();
   remoteUnsub = null;
   selfUnsub?.();
@@ -260,8 +289,31 @@ async function ensureMic(): Promise<boolean> {
   return ensureMicPermission();
 }
 
-async function startLocalAudio(): Promise<any | null> {
+function stopLocalTracks() {
+  try {
+    localStream?.getTracks?.().forEach((track: any) => {
+      try {
+        track.stop();
+      } catch {
+        // already stopped
+      }
+    });
+  } catch {
+    // nothing to release
+  }
+  localStream = null;
+  set({ localStreamUrl: null, cameraOn: false, remoteStreams: {} });
+}
+
+/**
+ * Opens the microphone, plus the camera when the call is (or has become) a
+ * video call. One stream per call: adding video later means adding a track to
+ * this same stream, not opening a second one, so the peer's connection keeps
+ * its audio track throughout the upgrade.
+ */
+async function startLocalMedia(modeOverride?: CallMode): Promise<any | null> {
   if (localStream) return localStream;
+  const mode = modeOverride ?? callState().mode;
   try {
     const stream = await webrtc().mediaDevices.getUserMedia({
       audio: {
@@ -269,9 +321,27 @@ async function startLocalAudio(): Promise<any | null> {
         noiseSuppression: true,
         autoGainControl: true,
       },
-      video: false,
+      video:
+        mode === 'video'
+          ? {
+              facingMode: callState().frontCamera ? 'user' : 'environment',
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+              frameRate: { ideal: 24, max: 30 },
+            }
+          : false,
     });
     localStream = stream;
+    let url: string | null = null;
+    try {
+      url = typeof stream.toURL === 'function' ? stream.toURL() : null;
+    } catch {
+      url = null;
+    }
+    set({
+      localStreamUrl: url,
+      cameraOn: mode === 'video' && (stream.getVideoTracks?.() ?? []).length > 0,
+    });
     await startMicMeter(); // best effort — if it fails, auras stay ember
     selfUnsub = onMicLevel(level => set({ selfLevel: level }));
     return stream;
@@ -322,16 +392,43 @@ function createLink(peerId: string): PeerLink {
     }
   };
 
-  pc.ontrack = (_event: any) => {
-    // Remote audio plays through the audio manager on its own; the stream is
-    // kept for the eventual shadow-video RTCView in M4.
+  pc.ontrack = (event: any) => {
+    // Remote audio plays through the audio manager on its own; video needs a
+    // `RTCView`, which renders a stream URL rather than the stream object.
+    const stream = event?.streams?.[0];
+    if (!stream) return;
+    let url: string | null = null;
+    try {
+      url = typeof stream.toURL === 'function' ? stream.toURL() : null;
+    } catch {
+      url = null;
+    }
+    if (!url) return;
+    set({
+      remoteStreams: { ...callState().remoteStreams, [peerId]: url },
+      ...(event?.track?.kind === 'video' ? { remoteVideo: true, mode: 'video' as CallMode } : {}),
+    });
+    if (event?.track?.kind === 'video') {
+      try {
+        event.track.onended = () => {
+          const current = callState();
+          if (current.remoteVideo) set({ remoteVideo: false });
+        };
+      } catch {
+        // detached track
+      }
+    }
   };
 
   pc.onconnectionstatechange = () => {
     const state = pc?.connectionState;
     console.log('[call] pc state', peerId, state);
     if (state === 'connected') {
+      set({ reconnecting: false });
       markLinkConnected();
+    } else if (state === 'disconnected') {
+      // Usually a tunnel or a lift; ICE recovers and the UI says so gently.
+      set({ reconnecting: true });
     } else if (state === 'failed') {
       if (!callState().isCorom) {
         if (callState().phase !== 'idle') fail('Connection lost');
@@ -363,6 +460,7 @@ function markLinkConnected() {
     connectTimer = null;
   }
   markCallAnswered(callState().sessionId);
+  startQualityMonitor();
   void setCallActive(true, callState().speakerOn);
   if (callState().phase === 'connecting') {
     set({ phase: 'inCall', startedAt: Date.now(), error: null, outcome: null });
@@ -385,17 +483,25 @@ async function applyRemoteDescription(link: PeerLink, type: 'offer' | 'answer', 
   }
 }
 
-async function offerTo(peerId: string) {
+async function offerTo(peerId: string, renegotiate = false) {
   if (!peerId || peerId === myUserId) return;
   const existing = links.get(peerId);
-  if (existing && (existing.localSet || existing.offering)) return;
+  if (existing && (existing.localSet || existing.offering) && !renegotiate) return;
   const link = existing ?? createLink(peerId);
+  // Hanging up during the accept handshake closes the link; a fresh offer on
+  // it would only log "Called in wrong state: closed".
+  if ((link.pc as any)?.signalingState === 'closed') return;
+  if (renegotiate) {
+    // A new track (the camera coming on) needs a fresh offer. The old SDP is
+    // still applied on both sides; `createOffer` simply describes the new set.
+    link.localSet = false;
+  }
   link.offering = true;
   try {
     const offer = await link.pc.createOffer();
     await link.pc.setLocalDescription(offer);
     link.localSet = true;
-    sendCall('offer', peerId, { sdp: offer.sdp });
+    sendCall('offer', peerId, { sdp: offer.sdp, media: callState().mode });
   } catch (e: any) {
     console.log('[call] createOffer failed:', e?.message ?? e);
   } finally {
@@ -403,8 +509,11 @@ async function offerTo(peerId: string) {
   }
 }
 
-async function handleOffer(fromId: string, sdp: string) {
+async function handleOffer(fromId: string, sdp: string, media?: string) {
   console.log('[call] offer received', callState().sessionId, 'from', fromId);
+  if (media === 'video' && callState().mode !== 'video') {
+    set({ mode: 'video', remoteVideo: true });
+  }
   const link = createLink(fromId);
   try {
     await applyRemoteDescription(link, 'offer', sdp);
@@ -414,7 +523,7 @@ async function handleOffer(fromId: string, sdp: string) {
     sendCall('answer', fromId, { sdp: answer.sdp });
   } catch (e: any) {
     console.log('[call] answering failed:', e?.message ?? e);
-    if (!callState().isCorom) fail('Could not agree on audio format');
+    if (!callState().isCorom) fail('Could not agree on the call format');
   }
 }
 
@@ -605,7 +714,7 @@ function joinCallChannel(sessionId: string): Promise<void> {
         // Only the host wires guests in and owns the roster. Guests learn
         // about each other from that roster, never from raw accepts.
         if (!myUserId || hostId !== myUserId) return;
-        handlePeerAccepted(String(payload?.fromId ?? ''));
+        handlePeerAccepted(String(payload?.fromId ?? ''), payload?.mode);
       })
       .on('broadcast', { event: 'level' }, ({ payload }: any) => {
         if (payload?.sessionId !== sessionId) return;
@@ -633,7 +742,42 @@ function joinCallChannel(sessionId: string): Promise<void> {
         ) {
           return;
         }
-        void handleOffer(String(payload.fromId), payload.sdp);
+        void handleOffer(String(payload.fromId), payload.sdp, payload.media);
+      })
+      .on('broadcast', { event: 'media' }, ({ payload }: any) => {
+        if (payload?.sessionId !== sessionId) return;
+        if (payload?.fromId === myUserId) return;
+        const media = payload?.media === 'video' ? 'video' : 'voice';
+        set({ remoteVideo: media === 'video' });
+        if (media === 'video' && callState().mode === 'video') set({ mode: 'video' });
+      })
+      .on('broadcast', { event: 'video-ask' }, ({ payload }: any) => {
+        if (payload?.sessionId !== sessionId) return;
+        if (payload?.fromId === myUserId) return;
+        if (!shouldPromptUpgrade(callState())) return;
+        set({ upgrade: upgradeStageAfter(callState().upgrade, 'ask') });
+      })
+      .on('broadcast', { event: 'video-yes' }, ({ payload }: any) => {
+        if (payload?.sessionId !== sessionId) return;
+        if (payload?.fromId === myUserId) return;
+        if (callState().upgrade !== 'outgoing') return;
+        set({ upgrade: upgradeStageAfter(callState().upgrade, 'accept') });
+        void goVideo();
+      })
+      .on('broadcast', { event: 'video-no' }, ({ payload }: any) => {
+        if (payload?.sessionId !== sessionId) return;
+        if (payload?.fromId === myUserId) return;
+        if (callState().upgrade !== 'outgoing') return;
+        set({
+          upgrade: upgradeStageAfter(callState().upgrade, 'decline'),
+          notice: 'They chose to stay on voice.',
+        });
+        // The request is over: let the pill fall back to offering it again,
+        // and clear the one-line answer after it has been read.
+        setTimeout(() => {
+          if (callState().upgrade === 'declined') set({ upgrade: 'idle' });
+          if (callState().notice === 'They chose to stay on voice.') set({ notice: null });
+        }, 4_000);
       })
       .on('broadcast', { event: 'answer' }, ({ payload }: any) => {
         if (
@@ -696,7 +840,7 @@ async function ensureCallRoom(): Promise<boolean> {
     return false;
   }
   if (!mediaStarted) {
-    const stream = await startLocalAudio();
+    const stream = await startLocalMedia();
     if (!stream) {
       fail('Could not open the microphone');
       return false;
@@ -735,7 +879,7 @@ function preopenCallRoom(sessionId: string) {
  * `ring-accept` reply and the durable `accept` event on the call room. Safe to
  * call more than once for the same peer (retries / duplicate delivery).
  */
-function handlePeerAccepted(peerId: string) {
+function handlePeerAccepted(peerId: string, acceptedMode?: string) {
   const st = callState();
   if (!peerId || peerId === myUserId) return;
   // A third participant usually answers *after* the first link is already up,
@@ -744,8 +888,28 @@ function handlePeerAccepted(peerId: string) {
   // Guests repeat their accept until an offer lands, so ignore duplicates once
   // this peer is already wired; otherwise every repeat re-broadcasts a roster.
   if (acceptedIds.has(peerId) && links.get(peerId)?.remoteSet) return;
-  console.log('[call] peer accepted', st.sessionId, peerId);
+  console.log('[call] peer accepted', st.sessionId, peerId, acceptedMode ?? '');
   acceptedIds.add(peerId);
+  // "Accept as voice only" on a video ring: stop publishing the camera there
+  // and then, so the call really is a voice call on both phones. Without this
+  // the caller kept streaming a face the receiver had just declined.
+  if (acceptedMode === 'voice' && callState().mode === 'video') {
+    try {
+      (localStream?.getVideoTracks?.() ?? []).forEach((track: any) => {
+        track.enabled = false;
+      });
+    } catch {
+      // Track already released with the call.
+    }
+    const name = st.peers.find(p => p.id === peerId)?.name ?? 'They';
+    set({
+      mode: 'voice',
+      cameraOn: false,
+      remoteVideo: false,
+      notice: `${name} answered with voice only.`,
+    });
+    sendCall('media', null, { media: 'voice' });
+  }
   const alreadyLinked = st.phase === 'inCall';
   if (ringTimer) {
     clearTimeout(ringTimer);
@@ -783,11 +947,12 @@ function handlePeerAccepted(peerId: string) {
 }
 
 /** Subscribes the per-user ring inbox. Call once on sign-in (SessionContext). */
-export function startCallRuntime(userId: string, name: string) {
+export function startCallRuntime(userId: string, name: string, photo?: string | null) {
   if (ringChannel && myUserId === userId) return;
   stopCallRuntime();
   myUserId = userId;
   myName = name;
+  myPhoto = photo ?? null;
   // Prefetch TURN credentials so the first call does not wait on the network.
   void refreshIceServers();
   ringChannel = supabase.channel(`ring:${userId}`, {
@@ -811,8 +976,10 @@ export function startCallRuntime(userId: string, name: string) {
       const caller: CallPeer = {
         id: String(payload.fromId ?? ''),
         name: String(payload.name ?? 'Unknown'),
+        photo: payload?.photo ? String(payload.photo) : null,
       };
       const corom = payload?.kind === 'corom';
+      const ringMode: CallMode = payload?.mode === 'video' ? 'video' : 'voice';
       console.log('[call] ring received', payload?.sessionId, 'from', payload?.fromId);
       set({
         phase: 'ringing',
@@ -824,6 +991,14 @@ export function startCallRuntime(userId: string, name: string) {
         isCorom: corom,
         coromName: payload?.coromName ? String(payload.coromName) : null,
         error: null,
+        incomingMode: ringMode,
+        mode: ringMode,
+        remoteVideo: ringMode === 'video',
+        cameraOn: false,
+        upgrade: 'idle',
+        notice: null,
+        quality: 'good',
+        reconnecting: false,
       });
       // Tell the caller the ring landed on this phone: their seal moves from
       // SIGNALING… to PROJECTING… the way a normal dialer says "Ringing…".
@@ -842,6 +1017,7 @@ export function startCallRuntime(userId: string, name: string) {
         chatId: String(payload.chatId ?? ''),
         kind: corom ? 'corom' : 'direct',
         coromName: payload?.coromName ? String(payload.coromName) : null,
+        mode: ringMode,
       });
 
       // The caller is supposed to cancel at 60 s; if its process died instead,
@@ -1052,13 +1228,183 @@ function sendCallPush(toIds: string[], payload: Record<string, any>) {
   }
 }
 
+/* ── video: publishing, upgrading, and adapting ─────────────────────── */
+
+let qualityTimer: ReturnType<typeof setInterval> | null = null;
+let lastQuality: CallQuality = 'good';
+
+function stopQualityMonitor() {
+  if (qualityTimer) clearInterval(qualityTimer);
+  qualityTimer = null;
+  lastQuality = 'good';
+}
+
+function videoSenderOf(pc: any): any | null {
+  try {
+    return (
+      pc?.getSenders?.().find((sender: any) => sender?.track?.kind === 'video') ?? null
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Turns the quality pill and the encoder ladder down together. Audio is never
+ * sacrificed: only the video sender is constrained, so a bad uplink costs
+ * sharpness before it costs words.
+ */
+async function applyVideoProfile(quality: CallQuality) {
+  if (quality === lastQuality) return;
+  lastQuality = quality;
+  const profile = videoProfileFor(quality);
+  try {
+    const track = (localStream?.getVideoTracks?.() ?? [])[0];
+    if (track?.applyConstraints) {
+      await track.applyConstraints({
+        width: { ideal: profile.width },
+        height: { ideal: profile.height },
+        frameRate: { ideal: profile.frameRate },
+      });
+    }
+  } catch {
+    // Some devices ignore constraints; the bitrate cap still applies.
+  }
+  for (const link of links.values()) {
+    const sender = videoSenderOf(link.pc);
+    if (!sender?.getParameters || !sender?.setParameters) continue;
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
+      params.encodings[0].maxBitrate = profile.maxBitrate;
+      await sender.setParameters(params);
+    } catch {
+      // Older implementations report "not implemented"; ignore.
+    }
+  }
+}
+
+async function sampleQuality(pc: any) {
+  if (!pc?.getStats) return;
+  try {
+    const report = await pc.getStats();
+    let rttMs = 0;
+    let lossPct = 0;
+    let bitrateKbps = 0;
+    report?.forEach?.((entry: any) => {
+      if (entry?.type === 'remote-inbound-rtp' && entry?.kind === 'video') {
+        if (typeof entry.roundTripTime === 'number') rttMs = entry.roundTripTime * 1000;
+        if (typeof entry.fractionLost === 'number') lossPct = entry.fractionLost * 100;
+      }
+      if (entry?.type === 'outbound-rtp' && entry?.kind === 'video') {
+        if (typeof entry.targetBitrate === 'number') bitrateKbps = entry.targetBitrate / 1000;
+      }
+    });
+    const quality = qualityFrom({ rttMs, lossPct, bitrateKbps });
+    if (quality !== callState().quality) set({ quality });
+    if (callState().mode === 'video') void applyVideoProfile(quality);
+  } catch {
+    // Stats are advisory; a failure must not disturb the call.
+  }
+}
+
+function startQualityMonitor() {
+  stopQualityMonitor();
+  qualityTimer = setInterval(() => {
+    const first = [...links.values()][0];
+    if (!first) return;
+    void sampleQuality(first.pc);
+  }, 3_000);
+}
+
+/** Starts publishing the camera on a call that is already live. */
+async function goVideo(): Promise<boolean> {
+  if (callState().mode === 'video' && callState().cameraOn) return true;
+  const granted = await ensureCameraPermission();
+  if (!granted) {
+    set({
+      upgrade: 'idle',
+      notice: 'Camera access is off — the call stays on voice.',
+    });
+    return false;
+  }
+  try {
+    let stream = localStream;
+    if (!stream) {
+      stream = await startLocalMedia('video');
+      if (!stream) return false;
+    }
+    if ((stream.getVideoTracks?.() ?? []).length === 0) {
+      const videoOnly = await webrtc().mediaDevices.getUserMedia({
+        video: {
+          facingMode: callState().frontCamera ? 'user' : 'environment',
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 24, max: 30 },
+        },
+        audio: false,
+      });
+      const track = videoOnly.getVideoTracks?.()[0];
+      if (!track) return false;
+      try {
+        stream.addTrack(track);
+      } catch {
+        // Older builds return a read-only stream; attach the track alone.
+      }
+      set({ localStreamUrl: stream.toURL?.() ?? callState().localStreamUrl });
+    }
+    set({ mode: 'video', cameraOn: true, upgrade: 'accepted' });
+    const tracks = stream.getVideoTracks?.() ?? [];
+    // Existing links need the new track and a renegotiation; new links pick it
+    // up from `attachTracks` when they are created.
+    const peerIds: string[] = [];
+    for (const [peerId, link] of links) {
+      peerIds.push(peerId);
+      const already = (link.pc.getSenders?.() ?? []).some(
+        (sender: any) => sender?.track?.kind === 'video'
+      );
+      if (!already && tracks[0]) {
+        try {
+          link.pc.addTrack(tracks[0], stream);
+        } catch {
+          // A closed link drops out with the call.
+        }
+      }
+    }
+    // Both sides add a track at once when both accept, and two simultaneous
+    // offers collide (glare). The host offers first; the guest follows shortly
+    // after, which also picks up the guest's own new m-line.
+    const host = callState().hostId;
+    if (myUserId && host === myUserId) {
+      peerIds.forEach(peerId => void offerTo(peerId, true));
+    } else {
+      setTimeout(() => {
+        if (callState().sessionId && callState().cameraOn) {
+          peerIds.forEach(peerId => void offerTo(peerId, true));
+        }
+      }, 900);
+    }
+    sendCall('media', null, { media: 'video' });
+    return true;
+  } catch (e: any) {
+    console.log('[call] video failed:', e?.message ?? e);
+    set({ notice: 'The camera could not be started.' });
+    return false;
+  }
+}
+
 /* ── public actions (CallLayer + screens call these) ────────────────── */
 
-export async function startCall(peer: CallPeer, chatId: string) {
+export async function startCall(peer: CallPeer, chatId: string, intent: CallMode = 'voice') {
   if (callState().phase !== 'idle') return;
   await refreshIceServers();
-  if (!(await ensureMic())) {
-    set({ phase: 'failed', error: 'No microphone — livOn needs it to project', peer });
+  // The camera is asked for up front on a video call, so a refusal can be
+  // handled before anyone is rung (rather than ringing and then failing).
+  const camera = intent === 'video' ? await ensureCameraPermission() : false;
+  const mic = await ensureMic();
+  const resolved = resolveMediaIntent(intent, { mic, camera });
+  if (!mic) {
+    set({ phase: 'failed', error: resolved.notice, peer });
     return;
   }
   const sessionId = uid();
@@ -1081,6 +1427,15 @@ export async function startCall(peer: CallPeer, chatId: string) {
     startedAt: null,
     peerLevels: {},
     selfLevel: 0,
+    mode: resolved.mode,
+    incomingMode: resolved.mode,
+    cameraOn: resolved.mode === 'video',
+    remoteVideo: false,
+    remoteStreams: {},
+    upgrade: 'idle',
+    notice: resolved.notice,
+    quality: 'good',
+    reconnecting: false,
   });
   startCallRecord({
     sessionId,
@@ -1091,6 +1446,7 @@ export async function startCall(peer: CallPeer, chatId: string) {
     chatId,
     kind: 'direct',
     coromName: null,
+    mode: resolved.mode,
   });
   await setInCall(true);
   // Join the room before ringing so the callee's accept has somewhere to land.
@@ -1100,7 +1456,9 @@ export async function startCall(peer: CallPeer, chatId: string) {
     chatId,
     fromId: myUserId,
     name: myName || 'livOn',
+    photo: myPhoto,
     kind: 'direct',
+    mode: resolved.mode,
     hostId,
     ts: Date.now(),
   };
@@ -1158,6 +1516,16 @@ export async function startCoromCall(
     startedAt: null,
     peerLevels: {},
     selfLevel: 0,
+    // Corom calls stay an audio mesh; video is a one-to-one feature.
+    mode: 'voice',
+    incomingMode: 'voice',
+    cameraOn: false,
+    remoteVideo: false,
+    remoteStreams: {},
+    upgrade: 'idle',
+    notice: null,
+    quality: 'good',
+    reconnecting: false,
   });
   startCallRecord({
     sessionId,
@@ -1168,6 +1536,7 @@ export async function startCoromCall(
     chatId,
     kind: 'corom',
     coromName,
+    mode: 'voice',
   });
   await setInCall(true);
   preopenCallRoom(sessionId);
@@ -1245,18 +1614,35 @@ export async function inviteToCall(peers: CallPeer[]): Promise<CallPeer[]> {
   return invitees;
 }
 
-/** Callee taps JOIN on the projection seal. */
-export async function acceptIncoming() {
+/**
+ * Callee taps JOIN on the seal. `intent` is how the call should start: the
+ * ring's own mode unless the user picked "Accept as voice only", and it is
+ * downgraded further if the camera cannot be opened.
+ */
+export async function acceptIncoming(intent?: CallMode) {
   if (acceptInFlight) return;
   const st = callState();
   if (st.phase !== 'ringing' || !st.sessionId || !st.peer) return;
   acceptInFlight = true;
   try {
     await refreshIceServers();
-    if (!(await ensureMic())) {
-      set({ error: 'livOn needs the microphone to project' });
+    const wanted = intent ?? st.incomingMode;
+    const camera = wanted === 'video' ? await ensureCameraPermission() : false;
+    const mic = await ensureMic();
+    const resolved = resolveMediaIntent(wanted, { mic, camera });
+    if (!mic) {
+      set({ error: resolved.notice });
       return;
     }
+    set({
+      mode: resolved.mode,
+      cameraOn: resolved.mode === 'video',
+      remoteVideo: resolved.mode === 'video',
+      notice: resolved.notice,
+      quality: 'good',
+      reconnecting: false,
+      upgrade: 'idle',
+    });
     hostId = st.hostId ?? st.peer.id;
     acceptedIds = new Set();
     callInvitees = [];
@@ -1270,14 +1656,17 @@ export async function acceptIncoming() {
     // milliseconds of a subscription can be missed while the caller's socket
     // is still settling. Stop as soon as the caller's offer lands.
     const sessionId = st.sessionId;
-    sendCall('accept', null, {});
+    // `mode` tells the caller a video ring was taken as voice only, so it can
+    // stop sending camera frames instead of pushing a face nobody asked for.
+    const acceptedMode = callState().mode;
+    sendCall('accept', null, { mode: acceptedMode });
     [600, 2_000, 4_000, 8_000].forEach(delay => {
       setTimeout(() => {
         const now = callState();
         if (now.phase !== 'connecting' || now.sessionId !== sessionId) return;
         if (st.peer && links.get(st.peer.id)?.remoteSet) return;
         console.log('[call] re-accept', sessionId);
-        sendCall('accept', null, {});
+        sendCall('accept', null, { mode: acceptedMode });
       }, delay);
     });
 
@@ -1342,6 +1731,83 @@ export function toggleMute() {
   }
 }
 
+/** Dial a video call. Thin alias so callers read the way the UI does. */
+export function startVideoCall(peer: CallPeer, chatId: string) {
+  return startCall(peer, chatId, 'video');
+}
+
+/**
+ * Voice → video, step one: ask the other phone. The camera permission is
+ * checked here so a refusal is explained before anything is negotiated.
+ */
+export async function requestVideoUpgrade(): Promise<void> {
+  const st = callState();
+  if (
+    !canRequestUpgrade({
+      phase: st.phase,
+      mode: st.mode,
+      peers: st.peers.length,
+      isCorom: st.isCorom,
+    })
+  ) {
+    return;
+  }
+  const granted = await ensureCameraPermission();
+  if (!granted) {
+    set({ notice: 'Camera access is off — allow it in Settings to switch to video.' });
+    return;
+  }
+  set({ upgrade: upgradeStageAfter(st.upgrade, 'ask'), notice: null });
+  sendCall('video-ask', null, {});
+}
+
+/** Voice → video, step two: the callee decides. */
+export function respondVideoUpgrade(accept: boolean): void {
+  const st = callState();
+  if (st.upgrade !== 'incoming') return;
+  if (!accept) {
+    set({ upgrade: 'idle' });
+    sendCall('video-no', null, {});
+    return;
+  }
+  set({ upgrade: 'accepted' });
+  sendCall('video-yes', null, {});
+  void goVideo();
+}
+
+/**
+ * Camera on/off. Turning it off keeps the call alive and tells the peer to
+ * draw the avatar again, which is the "fall back to voice" path.
+ */
+export async function toggleCamera(): Promise<void> {
+  const st = callState();
+  if (st.phase !== 'inCall') return;
+  if (st.mode === 'video' && st.cameraOn) {
+    try {
+      (localStream?.getVideoTracks?.() ?? []).forEach((track: any) => {
+        track.enabled = false;
+      });
+    } catch {
+      // track already gone
+    }
+    set({ mode: 'voice', cameraOn: false, upgrade: 'idle' });
+    sendCall('media', null, { media: 'voice' });
+    return;
+  }
+  await goVideo();
+}
+
+/** Front ↔ back camera, without interrupting the call. */
+export function switchCamera(): void {
+  const track = (localStream?.getVideoTracks?.() ?? [])[0];
+  try {
+    track?._switchCamera?.();
+  } catch {
+    // Some devices do not expose a second camera; the toggle still flips.
+  }
+  set({ frontCamera: !callState().frontCamera });
+}
+
 export function toggleSpeaker() {
   const next = !callState().speakerOn;
   set({ speakerOn: next });
@@ -1385,6 +1851,10 @@ export type IncomingCallPush = {
   chatId?: string;
   fromId: string;
   name?: string;
+  /** Avatar of the caller, so a cold start can still show a face. */
+  photo?: string;
+  /** `voice` unless the caller dialled video. */
+  mode?: string;
   kind?: string;
   hostId?: string;
   coromName?: string;
@@ -1434,7 +1904,12 @@ export function handleIncomingCallPush(
     }
     return;
   }
-  const caller: CallPeer = { id: String(push.fromId), name: String(push.name ?? 'livOn') };
+  const caller: CallPeer = {
+    id: String(push.fromId),
+    name: String(push.name ?? 'livOn'),
+    photo: push.photo ? String(push.photo) : null,
+  };
+  const pushMode: CallMode = push.mode === 'video' ? 'video' : 'voice';
   set({
     phase: 'ringing',
     sessionId: String(push.sessionId),
@@ -1445,6 +1920,11 @@ export function handleIncomingCallPush(
     isCorom: push.kind === 'corom',
     coromName: push.coromName ? String(push.coromName) : null,
     error: null,
+    incomingMode: pushMode,
+    mode: pushMode,
+    cameraOn: false,
+    upgrade: 'idle',
+    notice: null,
   });
   // A call first heard about through the push is logged like any other.
   startCallRecord({
@@ -1456,6 +1936,7 @@ export function handleIncomingCallPush(
     chatId: String(push.chatId ?? ''),
     kind: push.kind === 'corom' ? 'corom' : 'direct',
     coromName: push.coromName ? String(push.coromName) : null,
+    mode: pushMode,
   });
   // The push is proof the ring reached this phone; let the caller know their
   // seal may move from SIGNALING… to PROJECTING…, through the same helper the

@@ -10,7 +10,7 @@
  * Contrast on #05070D (WCAG 2.1, normal text):
  *   text     #F4F7FB  18.74:1   AAA
  *   subtext  #A8B8C8   9.93:1   AAA
- *   accent   #8B7BFF   6.11:1   AA
+ *   accent   #5BC0BE   9.30:1   AAA   (the app's teal)
  *   success  #2FD08A  10.08:1   AAA
  *   danger   #FF5A72   6.67:1   AA
  */
@@ -25,7 +25,7 @@ export const CALL_COLORS = {
   border: 'rgba(244, 247, 251, 0.14)',
   text: '#F4F7FB',
   subtext: '#A8B8C8',
-  accent: '#8B7BFF',
+  accent: '#5BC0BE',
   success: '#2FD08A',
   danger: '#FF5A72',
 } as const;

@@ -1,8 +1,9 @@
-import { supabase } from './supabase';
+import { supabase, SUPABASE_URL } from './supabase';
 import { readFileBase64 } from './audio';
 import { newId } from './ids';
 import { MESSAGE_PAGE_SIZE } from './chatWindow';
 import { decodeKaraokeText, encodeKaraokeText, type KaraokeBacking, type KaraokeMeta } from './karaoke';
+import { encodeCallLog, type CallLog } from './call/callLogMessage';
 import {
   onUploadProgress,
   storageObjectUrl,
@@ -30,7 +31,13 @@ export type Message = {
   deliveredAt: number | null;
   readAt: number | null;
   /** Voice notes carry an audio file instead of text. */
-  kind: 'text' | 'voice' | 'image' | 'video';
+  kind: 'text' | 'voice' | 'image' | 'video' | 'sticker' | 'call';
+  /** User-created sticker: its rendered file travels on the message itself. */
+  stickerId?: string | null;
+  stickerUrl?: string | null;
+  stickerKind?: 'static' | 'animated' | null;
+  stickerDurationMs?: number | null;
+  stickerAudioUrl?: string | null;
   /** Storage path inside the private `voice` bucket. */
   audioPath: string | null;
   audioDurationMs: number | null;
@@ -113,7 +120,7 @@ export type ChatSummary = {
     text: string;
     senderId: string;
     createdAt: number;
-    kind?: 'text' | 'voice' | 'image' | 'video';
+    kind?: 'text' | 'voice' | 'image' | 'video' | 'sticker' | 'call';
     /** The preview points at a tombstone. */
     deleted?: boolean;
     /** 0 / 1 / 2 — drives "view once" copy in the preview. */
@@ -164,7 +171,9 @@ const mapUser = (u: any): User => ({
 });
 
 const messageKind = (kind: string): Message['kind'] =>
-  kind === 'voice' || kind === 'image' || kind === 'video' ? kind : 'text';
+  kind === 'voice' || kind === 'image' || kind === 'video' || kind === 'sticker' || kind === 'call'
+    ? kind
+    : 'text';
 
 /** Best-effort file extension for a picked asset. */
 const extensionFor = (mime: string, fileName: string, fallback: string): string => {
@@ -192,6 +201,11 @@ const mapMessage = (m: any): Message => ({
   deliveredAt: m.delivered_at ? new Date(m.delivered_at).getTime() : null,
   readAt: m.read_at ? new Date(m.read_at).getTime() : null,
   kind: messageKind(m.kind),
+  stickerId: m.sticker_id ?? null,
+  stickerUrl: m.sticker_url ?? null,
+  stickerKind: m.sticker_kind === 'animated' ? 'animated' : m.sticker_kind ? 'static' : null,
+  stickerDurationMs: m.sticker_duration_ms ?? null,
+  stickerAudioUrl: m.sticker_audio_url ?? null,
   audioPath: m.audio_path ?? null,
   audioDurationMs: m.audio_duration_ms ?? null,
   waveform: Array.isArray(m.audio_waveform) ? m.audio_waveform : null,
@@ -1042,6 +1056,90 @@ export const api = {
       if ((error as any).code === '23505') return null;
       throw new ApiError(error.message, 400);
     }
+    return mapMessage(data);
+  },
+
+  /**
+   * Sends a user-created sticker. The rendered URL is copied onto the message
+   * so the bubble keeps working even if the pack is later deleted or unshared.
+   */
+  sendStickerMessage: async (
+    chatId: string,
+    sticker: {
+      id: string;
+      webpUrl: string;
+      kind: 'static' | 'animated';
+      durationMs: number | null;
+      audioPath?: string | null;
+      webpPath?: string | null;
+    },
+    replyTo?: string | null
+  ): Promise<Message> => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) throw new ApiError('Not authenticated', 401);
+    if (!chatId) throw new ApiError('No chat to send to', 400);
+    // Packs restored from the offline cache were written by older builds that
+    // may not carry `webpUrl`; the path is enough to rebuild it. Sending a
+    // sticker with no file is worse than refusing: it lands as an empty bubble.
+    const stickerUrl =
+      sticker.webpUrl ||
+      (sticker.webpPath
+        ? `${SUPABASE_URL}/storage/v1/object/public/stickers/${sticker.webpPath
+            .split('/')
+            .map(encodeURIComponent)
+            .join('/')}`
+        : '');
+    if (!stickerUrl) throw new ApiError('This sticker has no image file yet', 400);
+
+    const { data, error } = await supabase
+      .from('messages')
+      .insert({
+        id: newId(),
+        chat_id: chatId,
+        sender_id: user.id,
+        text: '',
+        kind: 'sticker',
+        sticker_id: sticker.id,
+        sticker_url: stickerUrl,
+        sticker_kind: sticker.kind,
+        sticker_duration_ms: sticker.durationMs,
+        sticker_audio_url: sticker.audioPath ?? null,
+        reply_to: replyTo ?? null,
+      })
+      .select()
+      .single();
+
+    if (error) throw new ApiError(error.message, 400);
+    return mapMessage(data);
+  },
+
+  /**
+   * Leaves a call entry in the conversation. The row is an ordinary message
+   * with `kind = 'call'` whose text is the small call-log document, so the
+   * bubble can render a duration and offer a call-back without new columns.
+   */
+  sendCallLog: async (chatId: string, log: CallLog) => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) throw new ApiError('Not authenticated', 401);
+    if (!chatId) throw new ApiError('No chat for this call', 400);
+
+    const { data, error } = await supabase
+      .from('messages')
+      .insert({
+        id: newId(),
+        chat_id: chatId,
+        sender_id: user.id,
+        text: encodeCallLog(log),
+        kind: 'call',
+      })
+      .select()
+      .single();
+
+    if (error) throw new ApiError(error.message, 400);
     return mapMessage(data);
   },
 

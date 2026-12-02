@@ -15,6 +15,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 
 import { supabase } from '../supabase';
+import { api } from '../api';
+import { useChatStore } from '../chatStore';
 
 export type CallStatus =
   | 'ringing'
@@ -36,6 +38,8 @@ export type CallRecord = {
   direction: CallDirection;
   kind: 'direct' | 'corom';
   coromName: string | null;
+  /** Voice or video — decides the chat entry's icon and call-back mode. */
+  mode: 'voice' | 'video';
   status: CallStatus;
   createdAt: number;
   answeredAt: number | null;
@@ -129,6 +133,7 @@ export async function syncRemoteHistory(): Promise<void> {
         direction: row.direction === 'incoming' ? 'incoming' : 'outgoing',
         kind: row.kind === 'corom' ? 'corom' : 'direct',
         coromName: row.corom_name ? String(row.corom_name) : null,
+        mode: row.mode === 'video' ? 'video' : 'voice',
         status: (row.status ?? 'ended') as CallStatus,
         createdAt: Date.parse(String(row.created_at)) || Date.now(),
         answeredAt: row.answered_at ? Date.parse(String(row.answered_at)) : null,
@@ -161,6 +166,7 @@ function remoteUpsert(record: CallRecord) {
           direction: record.direction,
           kind: record.kind,
           corom_name: record.coromName,
+          mode: record.mode,
           status: record.status,
           created_at: new Date(record.createdAt).toISOString(),
           answered_at: record.answeredAt ? new Date(record.answeredAt).toISOString() : null,
@@ -193,6 +199,7 @@ export type StartCallInput = {
   chatId: string;
   kind: 'direct' | 'corom';
   coromName?: string | null;
+  mode?: 'voice' | 'video';
 };
 
 /** Writes the \"ringing\" row for the call this device is part of. */
@@ -207,6 +214,7 @@ export function startCallRecord(input: StartCallInput): void {
     direction: input.direction,
     kind: input.kind,
     coromName: input.coromName ?? null,
+    mode: input.mode === 'video' ? 'video' : 'voice',
     status: 'ringing',
     createdAt: Date.now(),
     answeredAt: null,
@@ -251,6 +259,7 @@ export function finishCallRecord(
 ): void {
   if (!sessionId || !active || active.sessionId !== sessionId) return;
   const now = Date.now();
+  const finished = active;
   const answered = active.answeredAt;
   const finalStatus: CallStatus = answered && status === 'missed' ? 'ended' : status;
   patchActive({
@@ -260,5 +269,41 @@ export function finishCallRecord(
     durationS: answered ? Math.max(0, Math.round((now - answered) / 1000)) : null,
     peerName: detail && !active.peerName ? detail : active.peerName,
   });
+
+  // One entry in the conversation, written by the person who placed the call:
+  // both participants read the same chat, so a second row from the other side
+  // would show the same call twice.
+  const durationS = answered ? Math.max(0, Math.round((now - answered) / 1000)) : null;
+  if (finished.direction === 'outgoing' && finished.kind === 'direct' && finished.chatId) {
+    void api
+      .sendCallLog(finished.chatId, {
+        v: 1,
+        mode: finished.mode,
+        status:
+          finalStatus === 'ended'
+            ? 'ended'
+            : finalStatus === 'declined'
+            ? 'declined'
+            : finalStatus === 'busy'
+            ? 'busy'
+            : finalStatus === 'missed'
+            ? 'missed'
+            : 'failed',
+        durationS,
+      })
+      .then(message => {
+        // The sender's own realtime insert can be filtered out of the thread's
+        // subscription, so paint the row straight into the open chat.
+        try {
+          useChatStore.getState().applyIncoming(finished.chatId!, message);
+        } catch {
+          // Best effort; the row is on the server either way.
+        }
+      })
+      .catch(() => {
+        // The call log is a convenience; the call itself already happened.
+      });
+  }
+
   active = null;
 }

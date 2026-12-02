@@ -21,8 +21,6 @@ import { haptic } from '../haptics';
 import { Avatar, SearchIcon } from '../ui';
 import {
   formatListTime,
-  isDark,
-  mix,
   TYPOGRAPHY,
   useThemeColors,
   useThemedStyles,
@@ -119,7 +117,6 @@ export default function CallHistoryScreen() {
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.header}>
-        <Text style={styles.greeting}>Recent activity</Text>
         <Text style={styles.title}>Calls</Text>
       </View>
 
@@ -158,8 +155,7 @@ export default function CallHistoryScreen() {
 const makeStyles = ({ colors }: ResolvedTheme) =>
   StyleSheet.create({
     safe: { flex: 1, backgroundColor: colors.bg },
-    header: { paddingHorizontal: 20, paddingTop: 6 },
-    greeting: { ...TYPOGRAPHY.greeting, color: colors.subtext },
+    header: { paddingHorizontal: 20, paddingTop: 8 },
     title: { ...TYPOGRAPHY.display, color: colors.text, marginTop: 2 },
     searchWrap: {
       flexDirection: 'row',
@@ -190,8 +186,8 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
     },
     body: { flex: 1, marginLeft: 13 },
     name: { ...TYPOGRAPHY.rowTitle, color: colors.text },
-    // Danger red at 16px needs deepening to clear AA on the light panel.
-    nameMissed: { color: isDark(colors.bg) ? colors.danger : mix(colors.danger, '#000000', 0.22) },
+    // `errorText` is the role that already guarantees AA as red text.
+    nameMissed: { color: colors.errorText },
     meta: { ...TYPOGRAPHY.caption, fontSize: 12, color: colors.subtext, marginTop: 2 },
     right: { alignItems: 'flex-end', marginLeft: 10, maxWidth: 100 },
     time: { ...TYPOGRAPHY.caption, fontSize: 11.5, color: colors.subtext },
@@ -202,7 +198,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       color: colors.subtext,
       marginTop: 3,
     },
-    statusMissed: { color: isDark(colors.bg) ? colors.danger : mix(colors.danger, '#000000', 0.22) },
+    statusMissed: { color: colors.errorText },
     empty: { alignItems: 'center', paddingHorizontal: 32, paddingTop: 60 },
     emptyTitle: { ...TYPOGRAPHY.heading, color: colors.text },
     emptyText: {

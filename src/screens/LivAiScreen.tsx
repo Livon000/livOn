@@ -46,7 +46,9 @@ const SUGGESTIONS = [
   'Reset to the original look',
 ];
 
-const QUICK_COLORS = ['#FF2D95', '#A855F7', '#22C55E', '#22D3EE', '#FF8A3D'];
+// Quick accents stay inside the app palette (teal family) plus the
+// green/amber the UI already uses for success and typing.
+const QUICK_COLORS = ['#5BC0BE', '#2F8F8D', '#22C55E', '#22D3EE', '#FF8A3D'];
 
 let nextId = 0;
 const msg = (role: Bubble['role'], text: string, pending = false): Bubble => ({
@@ -187,7 +189,7 @@ export default function LivAiScreen({ navigation }: any) {
           const next = [...prev];
           next[next.length - 1] = msg(
             'assistant',
-            "I couldn't reach the style service just now. Try a simpler phrase — for example “dark purple theme”."
+            "I couldn't reach the style service just now. Try a simpler phrase — for example “deep teal theme”."
           );
           return next;
         });
@@ -211,9 +213,14 @@ export default function LivAiScreen({ navigation }: any) {
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.back} activeOpacity={0.7}>
-          <Text style={styles.backText}>‹</Text>
-        </TouchableOpacity>
+        {navigation.getState()?.type !== 'tab' && navigation.canGoBack() ? (
+          <TouchableOpacity onPress={() => navigation.goBack()} style={styles.back} activeOpacity={0.7}>
+            <Text style={styles.backText}>‹</Text>
+          </TouchableOpacity>
+        ) : (
+          // Liv AI is a tab destination: no chevron at its root.
+          <View style={styles.back} />
+        )}
         <View style={styles.headerBody}>
           <Text style={styles.headerTitle}>Liv AI</Text>
           <Text style={styles.headerSub}>
@@ -548,10 +555,10 @@ const makeStyles = ({ colors, chat }: ResolvedTheme) =>
       width: 40,
       height: 40,
       borderRadius: 20,
-      backgroundColor: colors.accent,
+      backgroundColor: colors.primary,
       alignItems: 'center',
       justifyContent: 'center',
     },
     sendIdle: { opacity: 0.35 },
-    sendText: { color: colors.bg, fontSize: 20, fontWeight: '900', marginTop: -2 },
+    sendText: { color: colors.onPrimary, fontSize: 20, fontWeight: '900', marginTop: -2 },
   });

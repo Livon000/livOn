@@ -16,7 +16,7 @@ import { useChatStore } from '../chatStore';
 import { mediaLabel } from '../messageText';
 import { Avatar } from '../ui';
 import { haptic } from '../haptics';
-import { glow, useTheme, useThemedStyles, type ResolvedTheme } from '../theme';
+import { glow, useTheme, useThemeColors, useThemedStyles, type ResolvedTheme } from '../theme';
 
 type Target = {
   id: string;
@@ -27,10 +27,10 @@ type Target = {
 
 type Props = {
   visible: boolean;
-  /** The message being forwarded (null while closing). */
-  message: Message | null;
+  /** The messages being forwarded (empty while closing). */
+  messages: Message[];
   onClose: () => void;
-  /** Sends the copy to every selected chat; rejects when the server refused. */
+  /** Sends one copy per message to every selected chat; rejects when the server refused. */
   onForward: (chatIds: string[]) => Promise<void>;
 };
 
@@ -51,8 +51,9 @@ function previewOf(message: Message): string {
  * copy per chat. Forwarding never mutates the original and never re-uploads
  * from this device — the server copies the files (see api.forwardMessage).
  */
-export default function ForwardSheet({ visible, message, onClose, onForward }: Props) {
+export default function ForwardSheet({ visible, messages, onClose, onForward }: Props) {
   const styles = useThemedStyles(makeStyles);
+  const colors = useThemeColors();
   const gradients = useTheme().gradients;
   const insets = useSafeAreaInsets();
   const chats = useChatStore(state => state.chats);
@@ -60,6 +61,8 @@ export default function ForwardSheet({ visible, message, onClose, onForward }: P
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
+  /** The room the copies come from: never offered as a destination. */
+  const sourceChatId = messages[0]?.chatId;
 
   // Fresh every time it opens: the corom list is not kept in the chat store.
   useEffect(() => {
@@ -88,15 +91,15 @@ export default function ForwardSheet({ visible, message, onClose, onForward }: P
 
   const targets = useMemo<Target[]>(() => {
     const direct = chats
-      .filter(chat => chat.id !== message?.chatId)
+      .filter(chat => chat.id !== sourceChatId)
       .map(chat => ({
         id: chat.id,
         title: chat.user.name?.trim() || chat.user.email || chat.user.phone || 'Chat',
         subtitle: 'Chat',
         user: chat.user,
       }));
-    return [...direct, ...coroms.filter(corom => corom.id !== message?.chatId)];
-  }, [chats, coroms, message?.chatId]);
+    return [...direct, ...coroms.filter(corom => corom.id !== sourceChatId)];
+  }, [chats, coroms, sourceChatId]);
 
   const shown = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -139,16 +142,18 @@ export default function ForwardSheet({ visible, message, onClose, onForward }: P
             <Text style={styles.title}>Forward to</Text>
             <Text style={styles.count}>
               {selected.length === 0
-                ? 'Pick one or more chats'
+                ? messages.length > 1
+                  ? `${messages.length} messages · pick chats`
+                  : 'Pick one or more chats'
                 : `${selected.length} selected`}
             </Text>
           </View>
         </LinearGradient>
 
-        {message ? (
+        {messages.length > 0 ? (
           <View style={styles.preview}>
             <Text style={styles.previewText} numberOfLines={2}>
-              {previewOf(message)}
+              {messages.length === 1 ? previewOf(messages[0]) : `${messages.length} messages`}
             </Text>
           </View>
         ) : null}
@@ -160,7 +165,7 @@ export default function ForwardSheet({ visible, message, onClose, onForward }: P
             value={query}
             onChangeText={setQuery}
             placeholder="Search chats"
-            placeholderTextColor="#6B8CAE"
+            placeholderTextColor={colors.textSecondary}
             autoCorrect={false}
           />
         </View>
@@ -216,7 +221,7 @@ export default function ForwardSheet({ visible, message, onClose, onForward }: P
               pressed && styles.sendPressed,
             ]}>
             {sending ? (
-              <ActivityIndicator color="#05070D" />
+              <ActivityIndicator color={colors.onPrimary} />
             ) : (
               <Text style={styles.sendText}>
                 {selected.length > 1 ? `SEND TO ${selected.length}` : 'SEND'}
@@ -307,8 +312,8 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       justifyContent: 'center',
       marginLeft: 10,
     },
-    checkOn: { backgroundColor: colors.accent, borderColor: colors.accent },
-    checkGlyph: { color: colors.bg, fontSize: 15, fontWeight: '900' },
+    checkOn: { backgroundColor: colors.primary, borderColor: colors.primary },
+    checkGlyph: { color: colors.onPrimary, fontSize: 15, fontWeight: '900' },
     sep: { height: 1, backgroundColor: colors.border, marginLeft: 76 },
     empty: { color: colors.subtext, fontSize: 14, textAlign: 'center', marginTop: 28 },
     footer: {
@@ -321,11 +326,11 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
     send: {
       height: 50,
       borderRadius: 16,
-      backgroundColor: colors.accent,
+      backgroundColor: colors.primary,
       alignItems: 'center',
       justifyContent: 'center',
     },
     sendOff: { opacity: 0.35 },
     sendPressed: { opacity: 0.85 },
-    sendText: { color: colors.bg, fontSize: 13, fontWeight: '800', letterSpacing: 2 },
+    sendText: { color: colors.onPrimary, fontSize: 13, fontWeight: '800', letterSpacing: 2 },
   });

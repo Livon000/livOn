@@ -24,6 +24,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CALL_COLORS, initials, TYPOGRAPHY, useThemedStyles, withAlpha, type ResolvedTheme } from '../theme';
 import { useCallStore } from './callStore';
 import { acceptIncoming, declineIncoming, declineWithMessage } from './callSignaling';
+import { EndCallIcon, MicIcon } from './icons';
 import { getRingerMode } from '../notifications';
 
 /** Ring cadence: wait, buzz, pause, buzz, pause — mirrors the native channel. */
@@ -152,14 +153,14 @@ export default function IncomingCallBanner({ onOpen }: { onOpen: () => void }) {
             hitSlop={8}
             style={styles.decline}
             accessibilityLabel="Decline call">
-            <Text style={styles.declineText}>DECLINE</Text>
+            <EndCallIcon size={17} color={CALL_COLORS.danger} />
           </Pressable>
           <Pressable
             onPress={() => void acceptIncoming()}
             hitSlop={8}
             style={styles.answer}
             accessibilityLabel="Answer call">
-            <Text style={styles.answerText}>ACCEPT</Text>
+            <MicIcon size={17} color={CALL_COLORS.success} />
           </Pressable>
         </View>
       </Pressable>
@@ -213,14 +214,15 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       elevation: 8,
     },
     avatarText: { color: CALL_COLORS.text, fontSize: 17, fontWeight: '700' },
-    copy: { flex: 1, marginLeft: 12 },
+    copy: { flex: 1, minWidth: 0, marginLeft: 10, marginRight: 4 },
     label: { ...TYPOGRAPHY.label, color: CALL_COLORS.accent, fontSize: 9, letterSpacing: 1.4 },
     name: { ...TYPOGRAPHY.rowTitle, color: CALL_COLORS.text, marginTop: 2 },
     subtitle: { ...TYPOGRAPHY.caption, fontSize: 11.5, color: CALL_COLORS.subtext, marginTop: 1 },
     actions: { flexDirection: 'row', alignItems: 'center', gap: 6, marginLeft: 6 },
     decline: {
       height: 38,
-      paddingHorizontal: 10,
+      width: 38,
+      paddingHorizontal: 0,
       borderRadius: 19,
       alignItems: 'center',
       justifyContent: 'center',
@@ -242,7 +244,8 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
     messageText: { ...TYPOGRAPHY.label, color: CALL_COLORS.accent, fontSize: 10, letterSpacing: 0.8 },
     answer: {
       height: 38,
-      paddingHorizontal: 12,
+      width: 38,
+      paddingHorizontal: 0,
       borderRadius: 19,
       alignItems: 'center',
       justifyContent: 'center',

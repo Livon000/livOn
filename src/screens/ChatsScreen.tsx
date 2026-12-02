@@ -12,15 +12,14 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import { useSession } from '../SessionContext';
+import { useTabBarSpace } from '../navigation/FloatingTabBar';
 import { useChatStore } from '../chatStore';
-import { messagePreview } from '../messageText';
+import { messagePreview, previewGlyph } from '../messageText';
 import { Avatar, MediaGlyph } from '../ui';
 import { haptic } from '../haptics';
 import {
   FONTS,
   formatListTime,
-  GREETING_HEADER,
-  mix,
   TYPOGRAPHY,
   useThemeColors,
   useThemedStyles,
@@ -30,12 +29,6 @@ import { subscribeToAllMessages } from '../socket';
 import type { ChatSummary } from '../api';
 
 type Filter = 'all' | 'unread';
-
-function greetingFor(hour: number): string {
-  if (hour < 12) return 'Good Morning';
-  if (hour < 18) return 'Good Afternoon';
-  return 'Good Evening';
-}
 
 function chatTitle(item: ChatSummary): string {
   return item.user.name?.trim() || item.user.email || item.user.phone;
@@ -64,10 +57,9 @@ const ChatRow = React.memo(function ChatRowContent({ item, mine, typing, onPress
     ? messagePreview(item.lastMessage)
     : 'Say hello';
   const showTick = mine && !item.lastMessage?.deleted;
-  const previewKind =
-    !typing && item.lastMessage && item.lastMessage.kind && item.lastMessage.kind !== 'text'
-      ? item.lastMessage.kind
-      : null;
+  // Karaoke answers null here: its copy already carries the microphone, so a
+  // waveform beside it would describe the same drop twice.
+  const previewKind = !typing && item.lastMessage ? previewGlyph(item.lastMessage) : null;
   const unread = item.unread > 0;
 
   return (
@@ -88,12 +80,14 @@ const ChatRow = React.memo(function ChatRowContent({ item, mine, typing, onPress
         </View>
         <View style={styles.rowBottom}>
           {showTick ? (
-            <PreviewTicks color={read ? colors.accent : colors.subtext} />
+            <PreviewTicks color={read ? colors.primaryText : colors.subtext} />
           ) : null}
           {previewKind ? (
             <View style={styles.previewIcon}>
               <MediaGlyph
-                kind={previewKind === 'voice' ? 'voice' : previewKind === 'video' ? 'video' : 'photo'}
+                kind={
+                  previewKind === 'voice' ? 'voice' : previewKind === 'video' ? 'video' : 'photo'
+                }
                 color={colors.subtext}
                 size={14}
               />
@@ -122,6 +116,10 @@ const ChatRow = React.memo(function ChatRowContent({ item, mine, typing, onPress
 export default function ChatsScreen({ navigation }: any) {
   const colors = useThemeColors();
   const styles = useThemedStyles(makeStyles);
+  // The bar's height grows with the device's bottom inset, so the list pads by
+  // what the bar actually occupies instead of a fixed number that leaves the
+  // final row underneath it on some phones.
+  const tabBarSpace = useTabBarSpace();
   const { user } = useSession();
   const chats = useChatStore(state => state.chats);
   const typing = useChatStore(state => state.typing);
@@ -231,9 +229,6 @@ export default function ChatsScreen({ navigation }: any) {
     navigation.navigate('ChatRoom', { chatId: item.id, peer: item.user });
   };
 
-  const hour = new Date().getHours();
-  const firstName = (user?.name?.trim() || '').split(/\s+/)[0];
-
   const renderItem = ({ item }: { item: ChatSummary }) => (
     <ChatRow
       item={item}
@@ -246,12 +241,6 @@ export default function ChatsScreen({ navigation }: any) {
   const listHeader = (
     <View>
       <View style={styles.header}>
-        {GREETING_HEADER.enabled ? (
-          <Text style={styles.greeting} numberOfLines={1}>
-            {greetingFor(hour)}
-            {firstName ? `, ${firstName}` : ''}
-          </Text>
-        ) : null}
         <View style={styles.titleRow}>
           <Text style={styles.title}>Chats</Text>
           <View style={styles.titleActions}>
@@ -290,29 +279,6 @@ export default function ChatsScreen({ navigation }: any) {
           />
         ) : null}
 
-        <View style={styles.pillsRow}>
-          <TouchableOpacity
-            activeOpacity={0.75}
-            onPress={() => {
-              haptic('light');
-              navigation.navigate('LivAi');
-            }}
-            style={styles.pill}>
-            <Text style={styles.pillGlyph}>✦</Text>
-            <Text style={styles.pillText}>LIV AI</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            activeOpacity={0.75}
-            onPress={() => {
-              haptic('light');
-              navigation.navigate('Coroms');
-            }}
-            style={styles.pill}>
-            <Text style={styles.pillGlyph}>▣</Text>
-            <Text style={styles.pillText}>COROMS</Text>
-          </TouchableOpacity>
-        </View>
-
         <View style={styles.chips}>
           <TouchableOpacity
             style={[styles.chip, filter === 'all' && styles.chipActive]}
@@ -344,7 +310,7 @@ export default function ChatsScreen({ navigation }: any) {
             <View style={styles.recentNew}>
               <Text style={styles.recentNewGlyph}>+</Text>
             </View>
-            <Text style={styles.recentName} numberOfLines={1}>
+            <Text style={styles.recentName} numberOfLines={2}>
               New chat
             </Text>
           </TouchableOpacity>
@@ -369,7 +335,7 @@ export default function ChatsScreen({ navigation }: any) {
                   </View>
                 ) : null}
               </View>
-              <Text style={styles.recentName} numberOfLines={1}>
+              <Text style={styles.recentName} numberOfLines={2}>
                 {chatTitle(item)}
               </Text>
             </TouchableOpacity>
@@ -402,6 +368,7 @@ export default function ChatsScreen({ navigation }: any) {
         }
         contentContainerStyle={[
           styles.list,
+          { paddingBottom: tabBarSpace + 16 },
           visible.length === 0 && { flexGrow: 1 },
         ]}
         keyboardShouldPersistTaps="handled"
@@ -413,10 +380,9 @@ export default function ChatsScreen({ navigation }: any) {
 const makeStyles = ({ colors }: ResolvedTheme) =>
   StyleSheet.create({
     safe: { flex: 1, backgroundColor: colors.bg },
-    header: { paddingHorizontal: 20, paddingTop: 10 },
-    greeting: { ...TYPOGRAPHY.greeting, color: colors.subtext, marginBottom: 4 },
+    header: { paddingHorizontal: 20, paddingTop: 8 },
     titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-    title: { ...TYPOGRAPHY.display, color: colors.text },
+    title: { fontFamily: FONTS.semibold, fontSize: 36, lineHeight: 44, letterSpacing: -0.5, color: colors.text },
     titleActions: { flexDirection: 'row', alignItems: 'center' },
     roundButton: {
       width: 44,
@@ -453,127 +419,121 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       height: 44,
       borderRadius: 22,
       paddingHorizontal: 16,
-      backgroundColor: colors.panel,
+      backgroundColor: colors.surface,
       borderWidth: 1,
-      borderColor: colors.border,
-      color: colors.text,
+      borderColor: colors.outline,
+      color: colors.onSurface,
       fontSize: 15,
     },
-    pillsRow: { flexDirection: 'row', marginTop: 12 },
-    pill: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      paddingHorizontal: 12,
-      height: 34,
-      borderRadius: 17,
-      borderWidth: 1,
-      borderColor: colors.border,
-      backgroundColor: colors.bg,
-      marginRight: 8,
-    },
-    pillGlyph: { color: colors.accent, fontSize: 12, marginRight: 6 },
-    pillText: {
-      color: colors.text,
-      fontSize: 10.5,
-      fontWeight: '800',
-      letterSpacing: 1.2,
-    },
-    chips: { flexDirection: 'row', marginTop: 14, marginBottom: 4 },
+
+    chips: { flexDirection: 'row', marginTop: 16, gap: 8 },
+    // Unselected chip: the palette's secondary (slate) surface.
     chip: {
-      height: 38,
+      height: 40,
+      borderRadius: 20,
       paddingHorizontal: 18,
-      borderRadius: 19,
       borderWidth: 1,
-      borderColor: colors.border,
-      backgroundColor: colors.bg,
+      borderColor: colors.outline,
+      backgroundColor: colors.surfaceAlt,
       alignItems: 'center',
       justifyContent: 'center',
       marginRight: 8,
     },
-    // White label needs a deeper green than the badge green to stay AA.
+    // Selected chip: teal fill, deep navy label (8.52:1).
     chipActive: {
-      backgroundColor: mix(colors.success, '#000000', 0.4),
-      borderColor: mix(colors.success, '#000000', 0.4),
+      backgroundColor: colors.primary,
+      borderColor: colors.primary,
     },
-    chipText: { ...TYPOGRAPHY.button, fontSize: 13.5, fontFamily: FONTS.semibold, color: colors.text },
-    chipTextActive: { color: '#FFFFFF', fontFamily: FONTS.bold },
-    recentRow: { paddingHorizontal: 20, paddingTop: 14, paddingBottom: 6 },
-    recentItem: { width: 68, marginRight: 14, alignItems: 'center' },
+    chipText: { ...TYPOGRAPHY.caption, fontSize: 16, fontFamily: FONTS.medium, color: colors.onSurface },
+    chipTextActive: { color: colors.onPrimary, fontSize: 16, fontFamily: FONTS.bold },
+    recentRow: { paddingHorizontal: 20, gap: 10, marginTop: 16 },
+    // No fixed height: the item is avatar + label, and a 64 px box clipped the
+    // label of anyone whose name ran past the avatar's width. 86 dp is wide
+    // enough for a full three-word name at 13 pt.
+    recentItem: { width: 86, alignItems: 'center' },
+    // The add-story button is the one filled circle in the strip: teal with a
+    // deep navy plus, per the accent rule.
     recentNew: {
       width: 58,
       height: 58,
       borderRadius: 29,
-      borderWidth: 1,
-      borderColor: colors.border,
-      backgroundColor: colors.panel,
+      backgroundColor: colors.primary,
       alignItems: 'center',
       justifyContent: 'center',
-      marginBottom: 6,
     },
-    recentNewGlyph: { color: colors.subtext, fontSize: 26, fontWeight: '300', marginTop: -2 },
-    recentName: { ...TYPOGRAPHY.caption, fontSize: 11.5, fontFamily: FONTS.semibold, color: colors.text, textAlign: 'center' },
+    recentNewGlyph: { color: colors.onPrimary, fontSize: 26, fontWeight: '400' },
+    // Two lines: a three-word name ellipsized to "LEO JACO…" is not a name.
+    recentName: { width: '100%', fontFamily: FONTS.semibold, fontSize: 12, lineHeight: 15, color: colors.textPrimary, textAlign: 'center', marginTop: 6 },
     recentBadge: {
       position: 'absolute',
-      top: -3,
-      right: -3,
-      minWidth: 20,
-      height: 20,
-      borderRadius: 10,
-      paddingHorizontal: 5,
-      backgroundColor: mix(colors.danger, '#000000', 0.35),
+      top: -4,
+      right: -4,
+      minWidth: 22,
+      height: 22,
+      borderRadius: 11,
+      paddingHorizontal: 6,
+      backgroundColor: colors.error,
       alignItems: 'center',
       justifyContent: 'center',
       borderWidth: 2,
-      borderColor: colors.bg,
+      borderColor: colors.background,
     },
-    recentBadgeText: { color: '#FFFFFF', fontSize: 10, fontWeight: '800' },
+    recentBadgeText: { color: colors.onError, fontSize: 12, fontWeight: '700' },
     typingPill: {
       position: 'absolute',
       top: -8,
       alignSelf: 'center',
       backgroundColor: colors.warning,
-      borderRadius: 8,
-      paddingHorizontal: 6,
+      borderRadius: 10,
+      paddingHorizontal: 8,
       paddingVertical: 2,
+      minWidth: 22,
     },
-    typingPillText: { color: '#FFFFFF', fontSize: 9, fontWeight: '800' },
+    typingPillText: { color: colors.onWarning, fontSize: 11, fontWeight: '700' },
+    // Chat rows are the palette's surface colour sitting on the page.
     row: {
       flexDirection: 'row',
       paddingHorizontal: 20,
-      paddingVertical: 12,
-      backgroundColor: colors.bg,
+      paddingVertical: 16,
+      backgroundColor: colors.surface,
     },
     rowBody: { flex: 1, marginLeft: 14, justifyContent: 'center' },
     rowTop: { flexDirection: 'row', alignItems: 'center' },
-    rowTitle: { ...TYPOGRAPHY.rowTitle, flex: 1 },
-    rowTitleUnread: { fontFamily: FONTS.bold, color: colors.text },
+    rowTitle: { fontFamily: FONTS.semibold, fontSize: 17, lineHeight: 22, letterSpacing: -0.2, color: colors.textPrimary, flex: 1 },
+    rowTitleUnread: { fontFamily: FONTS.semibold, color: colors.text, textDecorationLine: 'underline' },
     rowTitleRead: { fontFamily: FONTS.medium, color: colors.text },
-    tick: { fontSize: 11.5, marginRight: 4, letterSpacing: -1.5 },
-    time: { ...TYPOGRAPHY.caption, fontSize: 12, color: colors.subtext, marginLeft: 8 },
+    tick: { fontSize: 16, color: colors.warning, marginRight: 6 },
+    time: { fontSize: 12, color: colors.textSecondary, position: 'absolute', right: 20, top: 4 },
     timeUnread: { color: colors.subtext, fontWeight: '700' },
-    rowBottom: { flexDirection: 'row', alignItems: 'center', marginTop: 3 },
+    rowBottom: { flexDirection: 'row', alignItems: 'flex-end' },
     previewIcon: { marginRight: 6, justifyContent: 'center' },
-    preview: { ...TYPOGRAPHY.caption, flex: 1, color: colors.subtext },
-    typing: { color: colors.warning, fontStyle: 'italic' },
-    previewDeleted: { fontStyle: 'italic' },
+    preview: { fontSize: 14, color: colors.textSecondary, marginBottom: 6, maxHeight: 44, lineHeight: 22 },
+    typing: { color: colors.warning, fontStyle: 'italic', fontSize: 12 },
+    previewDeleted: { fontStyle: 'italic', color: colors.subtext },
     badge: {
-      minWidth: 20,
-      height: 20,
-      borderRadius: 10,
-      backgroundColor: colors.danger,
+      position: 'absolute',
+      bottom: 4,
+      right: 20,
+      minWidth: 16,
+      height: 16,
+      borderRadius: 8,
+      backgroundColor: colors.error,
       alignItems: 'center',
       justifyContent: 'center',
-      paddingHorizontal: 6,
-      marginLeft: 8,
+      paddingHorizontal: 3,
+      fontSize: 10,
+      fontWeight: '700',
     },
-    badgeText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
-    sep: { height: 1, backgroundColor: colors.border, marginLeft: 86 },
+    badgeText: { color: colors.onError, fontSize: 10, fontWeight: '700' },
+    // RN has no calc(): the old width was dropped and the rule never drew.
+    sep: { height: StyleSheet.hairlineWidth, backgroundColor: colors.outline, marginLeft: 84, marginRight: 20 },
     empty: { alignItems: 'center', justifyContent: 'center', padding: 32, paddingTop: 56 },
-    emptyTitle: { ...TYPOGRAPHY.heading, color: colors.text },
-    emptyText: { ...TYPOGRAPHY.caption, color: colors.subtext, marginTop: 8, textAlign: 'center' },
-    list: { paddingBottom: 120 },
+    emptyTitle: { fontFamily: FONTS.semibold, fontSize: 36, lineHeight: 44, letterSpacing: -0.5, color: colors.text },
+    emptyText: { fontSize: 14, color: colors.subtext, textAlign: 'center' },
+    list: { paddingBottom: 24 },
   });
 
 const stylesStatic = StyleSheet.create({
-  tick: { fontSize: 11.5, marginRight: 4, letterSpacing: -1.5 },
+  // Colour is a theme role at the call site; this block only carries metrics.
+  tick: { fontSize: 16, marginRight: 6 },
 });

@@ -15,9 +15,15 @@ import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.Signature
+import java.security.spec.X509EncodedKeySpec
 import java.util.concurrent.Executors
+import org.json.JSONObject
 
 /**
  * Downloads a release APK verified via a signed Ed25519 manifest, then hands it
@@ -52,9 +58,10 @@ class LivonUpdaterModule(private val reactContext: ReactApplicationContext) :
   private val manifestPublicKey by lazy { ByteArray(0) }
 
   // Names of the BuildConfig fields (set by the Gradle build pipeline)
-  private const val BUILD_CONFIG_CLASS = "com.livon.BuildConfig"
-  private const val PINNED_CERT_HASHES_FIELD = "PINNED_CERT_HASHES"
-  private const val MANIFEST_PUBLIC_KEY_FIELD = "MANIFEST_PUBLIC_KEY"
+  private val BUILD_CONFIG_CLASS = "com.livon.BuildConfig"
+  private val PINNED_CERT_HASHES_FIELD = "PINNED_CERT_HASHES"
+  private val MANIFEST_PUBLIC_KEY_FIELD = "MANIFEST_PUBLIC_KEY"
+  private var downloading = false
 
   override fun getName() = "LivonUpdater"
 
@@ -116,6 +123,7 @@ class LivonUpdaterModule(private val reactContext: ReactApplicationContext) :
     downloading = true
     executor.execute {
       var connection: HttpURLConnection? = null
+      var manifestConnRef: HttpURLConnection? = null
       val safeName =
           fileName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "livOn-update.apk" }
       val dir = File(reactContext.cacheDir, "updates").apply { mkdirs() }
@@ -178,37 +186,36 @@ class LivonUpdaterModule(private val reactContext: ReactApplicationContext) :
         // Here we read the manifest from a well-known location.
         val manifestUrl = URL(url.replace(".apk", ".manifest"))
         val manifestConn = manifestUrl.openConnection() as HttpURLConnection
+        manifestConnRef = manifestConn
         manifestConn.connectTimeout = 10000
         manifestConn.readTimeout = 10000
         manifestConn.instanceFollowRedirects = true
         if (manifestConn.responseCode !in 200..299) {
-          part.delete()
-          launchInstaller(apk)
+          apk.delete()
           promise.reject(
               "manifest_failed",
               "Could not fetch update manifest (HTTP ${manifestConn.responseCode})."
           )
-          return
+          return@execute
         }
 
         // Read the manifest JSON: {apkUrl, version, size, sha256, signature}
         val manifestInput = manifestConn.inputStream
-        val manifestBuffer = manifestInput.buffer
-        val manifestText = String(manifestBuffer.slice(arrayOffset = 0 until manifestBuffer.size()).toByteArray())
+        val manifestBytes = manifestInput.readBytes()
+        val manifestText = String(manifestBytes)
         manifestInput.close()
 
         // Parse the manifest
-        val manifest: Map<String, Any>
+        var manifest: Map<String, Any> = emptyMap()
         try {
           manifest = JSONObject(manifestText) as Map<String, Any>
         } catch (e: Exception) {
-          part.delete()
-          launchInstaller(apk)
+          apk.delete()
           promise.reject(
               "manifest_invalid",
               "Update manifest is not valid JSON."
           )
-          return
+          return@execute
         }
 
         // Extract manifest fields
@@ -225,40 +232,40 @@ class LivonUpdaterModule(private val reactContext: ReactApplicationContext) :
         val publicKeyBytes = manifestPublicKey
         if (publicKeyBytes.isEmpty()) {
           // No embedded public key: cannot verify, refuse install
-          part.delete()
-          launchInstaller(apk)
+          apk.delete()
           promise.reject(
               "no_public_key",
               "Update verification key not configured. Contact support."
           )
-          return
+          return@execute
         }
 
-        // Ed25519 signature verification
+        // Ed25519 signature verification. Android has no Ed25519KeySpec, so the
+        // raw 32-byte public key is wrapped in a SubjectPublicKeyInfo DER shell
+        // (OID 1.3.101.112) and handed to KeyFactory as X.509 encoded key material.
         try {
-          val factory = java.security.KeyFactory.getInstance("Ed25519")
-          val key = factory.generatePublic(java.security.KeyFactorySpec("Ed25519", publicKeyBytes))
+          val spki = ED25519_SPKI_PREFIX + publicKeyBytes
+          val factory = KeyFactory.getInstance("Ed25519")
+          val key = factory.generatePublic(X509EncodedKeySpec(spki))
           val signature = java.util.Base64.getDecoder().decode(manifestSignature)
           val sigVerifier = java.security.Signature.getInstance("ED25519")
           sigVerifier.initVerify(key)
           sigVerifier.update(signedData.toByteArray())
           if (!sigVerifier.verify(signature)) {
-            part.delete()
-            launchInstaller(apk)
+            apk.delete()
             promise.reject(
                 "manifest_signature_invalid",
                 "Update manifest signature verification failed. The update may have been tampered with."
             )
-            return
+            return@execute
           }
         } catch (e: Exception) {
-          part.delete()
-          launchInstaller(apk)
+          apk.delete()
           promise.reject(
               "manifest_verification_failed",
               "Could not verify update manifest signature: ${e.message}"
           )
-          return
+          return@execute
         }
 
         // --- Step 4: Verify HTTPS, size, and SHA-256 against manifest ---
@@ -266,48 +273,48 @@ class LivonUpdaterModule(private val reactContext: ReactApplicationContext) :
         // 4b. Verify downloaded file size matches manifest
         val apkActualSize = apk.length()
         if (apkActualSize != manifestSize) {
-          part.delete()
-          launchInstaller(apk)
+          apk.delete()
           promise.reject(
               "size_mismatch",
               "Update file size mismatch: expected $manifestSize bytes, got $apkActualSize bytes."
           )
-          return
+          return@execute
         }
 
         // 4c. Verify SHA-256 of the downloaded APK matches manifest
         val apkSha256 = computeApkSha256(apk)
         if (apkSha256 != manifestSha256) {
-          part.delete()
-          launchInstaller(apk)
+          apk.delete()
           promise.reject(
               "checksum_mismatch",
               "Update checksum mismatch: expected $manifestSha256, got $apkSha256. "+
                 "The update may have been tampered with or corrupted."
           )
-          return
+          return@execute
         }
 
         // --- Step 5: Verify signing certificate against pinned hashes ---
         // 5a. Get the APK's signing certificates
-        val packageInfo = reactContext.packageManager.getPackageArchiveInfo(apk.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
-        if (packageInfo != null) {
-          val certificates = packageInfo.certificates
-          if (certificates.isNotEmpty()) {
-            val actualHashes = certificates.map { cert ->
-              MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString("")
+        val packageInfo = reactContext.packageManager.getPackageArchiveInfo(
+            apk.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+        if (packageInfo != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+          val signers = packageInfo.signingInfo?.apkContentsSigners
+          if (signers != null && signers.isNotEmpty()) {
+            val actualHashes = signers.map { signer ->
+              MessageDigest.getInstance("SHA-256").digest(signer.toByteArray()).joinToString("") {
+                byte -> "%02x".format(byte)
+              }
             }
             // 5b. Check if any actual hash matches the expected (pinned) hashes
             val hasMatch = actualHashes.any { expectedCertificateHashes.contains(it) }
             if (!hasMatch) {
-              part.delete()
-              launchInstaller(apk)
+              apk.delete()
               promise.reject(
                   "certificate_mismatch",
                   "Update signing certificate mismatch. "+
                     "Expected one of $expectedCertificateHashes, got ${actualHashes.joinToString(", ")}."
               )
-              return
+              return@execute
             }
           }
         }
@@ -320,6 +327,7 @@ class LivonUpdaterModule(private val reactContext: ReactApplicationContext) :
         promise.reject("download_failed", e.message ?: "Could not download the update.", e)
       } finally {
         connection?.disconnect()
+        manifestConnRef?.disconnect()
         downloading = false
       }
     }
@@ -329,13 +337,14 @@ class LivonUpdaterModule(private val reactContext: ReactApplicationContext) :
     val digest = MessageDigest.getInstance("SHA-256")
     val input = FileInputStream(file)
     val buffer = ByteArray(8192)
-    var len = -1
-    while (len != 0) {
-      len = input.read(buffer)
-      if (len > 0) digest.update(buffer.copyOfRange(0, len))
+    input.use {
+      while (true) {
+        val len = it.read(buffer)
+        if (len < 0) break
+        digest.update(buffer, 0, len)
+      }
     }
-    input.close()
-    return digest.digest().joinToString("")
+    return digest.digest().joinToString("") { byte -> "%02x".format(byte) }
   }
 
   private fun emitProgress(progress: Double) {
@@ -376,6 +385,10 @@ class LivonUpdaterModule(private val reactContext: ReactApplicationContext) :
 
   companion object {
     private const val EVENT_PROGRESS = "livon:updateProgress"
+
+    // DER prefix of a SubjectPublicKeyInfo for an Ed25519 public key.
+    private val ED25519_SPKI_PREFIX = byteArrayOf(
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00)
     // BuildConfig fields are read at runtime via reflection; the actual values
     // are injected by the Gradle build pipeline. For now, the defaults are
     // empty; the release build must set:

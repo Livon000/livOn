@@ -309,13 +309,13 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       marginTop: 10,
     },
     primary: {
-      backgroundColor: colors.accent,
+      backgroundColor: colors.primary,
       borderRadius: 12,
       paddingVertical: 15,
       alignItems: 'center',
-      ...glow(colors.accent, 14, 0.7),
+      ...glow(colors.primary, 14, 0.7),
     },
-    primaryText: { color: colors.bg, fontSize: 14, fontWeight: '900', letterSpacing: 2 },
+    primaryText: { color: colors.onPrimary, fontSize: 14, fontWeight: '900', letterSpacing: 2 },
     secondary: {
       marginTop: 8,
       borderRadius: 12,

@@ -75,11 +75,11 @@ export function useThemedStyles<T>(factory: (theme: ResolvedTheme) => T): T {
  * Static defaults (legacy)
  * ------------------------------------------------------------------ */
 
-/** Default palette. Prefer `useThemeColors()` inside components. */
-export const colors = PRESETS.light.colors;
+/** Default palette (dark, the app's default look). Prefer `useThemeColors()`. */
+export const colors = PRESETS.dark.colors;
 
 /** Default gradients. Prefer `useTheme().gradients` inside components. */
-export const gradients = PRESETS.light.gradients;
+export const gradients = PRESETS.dark.gradients;
 
 /**
  * The shared brand palette — kept for call-screen gradients; restyle via
@@ -91,15 +91,20 @@ export const brand = {
   mint: '#00FFA3',
   cyan: '#00F3FF',
   sky: '#38BDF8',
-  violet: '#D946EF',
-  purple: '#A855F7',
+  // The old violet/purple are now teal so the game and call surfaces belong to
+  // the same palette as the rest of the app.
+  teal: '#5BC0BE',
+  tealDeep: '#2F8F8D',
+  /** @deprecated old name for the teal accent; kept for call surfaces. */
+  violet: '#5BC0BE',
   /** 1px glowing edge used on chips and pills. */
   edge: 'rgba(0, 243, 255, 0.35)',
   edgeSoft: 'rgba(0, 243, 255, 0.18)',
   mintEdge: 'rgba(0, 243, 255, 0.45)',
-  violetEdge: 'rgba(217, 70, 239, 0.45)',
-  /** Waveform ramp, mint -> cyan -> violet. */
-  wave: ['#00FFA3', '#00FFA3', '#00F3FF', '#38BDF8', '#A855F7', '#D946EF', '#D946EF'],
+  /** @deprecated old name for the teal edge; kept for call surfaces. */
+  violetEdge: 'rgba(91, 192, 190, 0.45)',
+  /** Waveform ramp, mint -> cyan -> teal. */
+  wave: ['#00FFA3', '#00FFA3', '#00F3FF', '#38BDF8', '#5BC0BE', '#2F8F8D', '#2F8F8D'],
 };
 
 /** Neon glow shadow for cards, buttons and bubbles. */
@@ -121,11 +126,11 @@ export function initials(name?: string, phone?: string) {
   return '?';
 }
 
-/** Deterministic neon avatar colour from a string. */
+/** Deterministic avatar colour from a string, drawn from the app palette. */
 export function avatarColor(seed: string) {
   const palette = [
-    '#00E5FF', '#7C5CFF', '#00B4FF', '#22D3EE', '#4D7CFF',
-    '#00FFC6', '#8B5CF6', '#38BDF8', '#2DD4BF', '#A855F7',
+    '#5BC0BE', '#3A8FA8', '#3A506B', '#2F8F8D', '#4A7FA5',
+    '#7FD1CF', '#547A9E', '#6AAFB0', '#3D6E8F', '#1F7C79',
   ];
   let hash = 0;
   for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) | 0;
@@ -137,6 +142,15 @@ export function formatTime(ts: number) {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+/**
+ * Right-hand time on a chat row, in one readable scale as it recedes:
+ * a clock time today, "Yesterday", a weekday inside the last week, then
+ * "25 Nov" — with the year once it is a different year.
+ *
+ * The old fallback printed the locale's numeric date ("11/25/26"), which sat
+ * awkwardly beside "2:57 PM" and "Yesterday" and read as month-first to a
+ * reader of day-first dates.
+ */
 export function formatListTime(ts: number) {
   const d = new Date(ts);
   const today = new Date();
@@ -145,7 +159,17 @@ export function formatListTime(ts: number) {
   const yesterday = new Date(today);
   yesterday.setDate(today.getDate() - 1);
   if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
-  return d.toLocaleDateString([], { day: '2-digit', month: '2-digit', year: '2-digit' });
+
+  // Count calendar days, not 24-hour blocks: 23:50 yesterday to 00:10 today is
+  // one day back, not one hundredth.
+  const startOfDay = (date: Date) =>
+    new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const daysAgo = Math.round((startOfDay(today) - startOfDay(d)) / 86_400_000);
+  if (daysAgo > 0 && daysAgo < 7) return d.toLocaleDateString([], { weekday: 'short' });
+  if (d.getFullYear() === today.getFullYear()) {
+    return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+  }
+  return d.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
 export function formatDayDivider(ts: number) {
@@ -160,5 +184,5 @@ export function formatDayDivider(ts: number) {
 
 /** Reset the cached styles when the saved theme is cleared (tests, sign-out). */
 export function defaultTheme() {
-  return PRESETS.light;
+  return PRESETS.dark;
 }

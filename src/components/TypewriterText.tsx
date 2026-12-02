@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Text, type TextStyle, type StyleProp } from 'react-native';
+import { useThemeColors } from '../theme';
 
 /**
  * Reveals `text` one character at a time, like a terminal typing it out.
@@ -25,6 +26,7 @@ export function TypewriterText({
   style?: StyleProp<TextStyle>;
   onDone?: () => void;
 }) {
+  const colors = useThemeColors();
   const [count, setCount] = useState(() => (animate ? 0 : text.length));
   const doneRef = useRef(false);
 
@@ -61,11 +63,11 @@ export function TypewriterText({
   return (
     <Text style={style}>
       {shown}
-      {typing ? <Text style={styles.caret}>▍</Text> : null}
+      {typing ? <Text style={[styles.caret, { color: colors.primaryText }]}>▍</Text> : null}
     </Text>
   );
 }
 
 const styles = {
-  caret: { color: '#00E5FF' } as TextStyle,
+  caret: {} as TextStyle,
 };

@@ -25,6 +25,7 @@ import { subscribeLocalChange } from './localEvents';
 import { startConnectivityWatch, stopConnectivityWatch } from './connectivity';
 import { startLocalSync, stopLocalSync, syncNow } from './localSync';
 import {
+  countUnsent,
   clearLocalData,
   deleteMessageRow,
   insertLocalMessage,

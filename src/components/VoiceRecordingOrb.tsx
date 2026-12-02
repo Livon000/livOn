@@ -165,7 +165,7 @@ export default function VoiceRecordingOrb({
           ) : (
             /* Multi-layer glowing fluid orb */
             <LinearGradient
-              colors={['#A855F7', '#7C3AED', '#311068', '#0D0A24']}
+              colors={[colors.accentHighlight, colors.primary, colors.surface, colors.background]}
               start={{ x: 0.15, y: 0.1 }}
               end={{ x: 0.85, y: 0.95 }}
               style={styles.defaultOrb}>

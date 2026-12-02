@@ -65,11 +65,11 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
     cardValue: { ...TYPOGRAPHY.body, color: colors.text },
     action: {
       marginTop: 28,
-      backgroundColor: colors.accent,
+      backgroundColor: colors.primary,
       borderRadius: 10,
       paddingVertical: 15,
       alignItems: 'center',
       ...glow(colors.accent, 14, 0.7),
     },
-    actionText: { ...TYPOGRAPHY.button, color: colors.bg },
+    actionText: { ...TYPOGRAPHY.button, color: colors.onPrimary },
   });

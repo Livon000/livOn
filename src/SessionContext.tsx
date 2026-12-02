@@ -1,6 +1,8 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { Linking } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+// TypeScript declaration for window global used in sign-out confirm dialogs
+declare const window: any;
 import { createMMKV } from 'react-native-mmkv';
 import { supabase } from './supabase';
 import { startLocalFirst, stopLocalFirst, useChatStore } from './chatStore';
@@ -17,8 +19,8 @@ import {
 } from './call/callLinks';
 import { openChat, parseChatDeepLink } from './navigation/openChat';
 import { isUpdateLink, requestUpdateCheck } from './updates';
-import { allQueued, hydrateOutbox, countUnsent } from './localDb';
-import { outboxItems } from './outbox';
+import { allQueued, hydrateOutbox } from './outbox';
+import { countUnsent } from './localDb';
 
 type Session = {
   user: User | null;
@@ -249,7 +251,9 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!user?.id) return;
     startPresence(user.id);
-    startCallRuntime(user.id, user.name || 'livOn');
+    // The avatar travels in the ring so a video call can show a face even on
+    // a cold start.
+    startCallRuntime(user.id, user.name || 'livOn', user.photoUrl);
     // Call history: the device log first (instant), then the account's rows.
     void loadLocalHistory().then(() => syncRemoteHistory().catch(() => {}));
     return () => {
@@ -290,7 +294,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         // AsyncStorage outbox:
         await hydrateOutbox();
         const asyncOutbox = allQueued();
-        const hasAsyncPending = asyncOutbox.some(m => m.status === 'pending' || m.attempts > 0);
+        const hasAsyncPending = asyncOutbox.some(m => m.attempts > 0);
 
         // Determine which outbox warning, if any, to show.
         const outboxWarning = unsentCount > 0 || hasAsyncPending;
@@ -309,10 +313,10 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         let removeData = false;
         if (!outboxWarning) {
           const removeDataChoice = window.confirm(
-            'Sign out and remove this account\'s data from this device?\n\n' +
-            'This will delete the account\'s SQLite database and all stored messages.\n\n' +
-            'This cannot be undone on this device.
-          ');
+            "Sign out and remove this account's data from this device?\n\n" +
+            "This will delete the account's SQLite database and all stored messages.\n\n" +
+            "This cannot be undone on this device."
+          );
           if (removeDataChoice) {
             removeData = true;
           }
@@ -322,9 +326,9 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         if (removeData) {
           if (unsentCount > 0) {
             window.alert(
-              'Cannot remove data: the outbox has pending or failed messages.\n\n' +
-              'Sign out will keep the outbox intact so messages can be retried later.
-            ');
+              "Cannot remove data: the outbox has pending or failed messages.\n\n" +
+              "Sign out will keep the outbox intact so messages can be retried later."
+            );
             return; // abort data removal, proceed with sign-out without data loss
           }
         }
@@ -338,7 +342,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         setVerifiedPhone(null);
         // If the user chose to remove data, wipe this account's SQLite DB.
         if (removeData) {
-          useChatStore.getState().reset(true);
+          useChatStore.getState().reset();
         } else {
           useChatStore.getState().reset();
         }

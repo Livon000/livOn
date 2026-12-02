@@ -26,6 +26,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AvatarSilhouette } from './AvatarSilhouette';
 import IncomingCallBanner from './IncomingCallBanner';
+import IncomingVideoCall from './IncomingVideoCall';
+import VideoCallScreen from './VideoCallScreen';
 import { useCallStore, type CallPeer } from './callStore';
 import { navigationRef } from '../navigation/navigationRef';
 import { useSession } from '../SessionContext';
@@ -36,10 +38,13 @@ import {
   dismissFailure,
   hangUp,
   inviteToCall,
+  requestVideoUpgrade,
+  respondVideoUpgrade,
   startCall,
   toggleMute,
   toggleSpeaker,
 } from './callSignaling';
+import { canRequestUpgrade } from './callMachine';
 import { CALL_COLORS, FONTS, brand, useThemeColors, useThemedStyles, withAlpha, type ResolvedTheme } from '../theme';
 import { api } from '../api';
 import { useChatStore } from '../chatStore';
@@ -267,6 +272,7 @@ function Controls({
   coromLabel,
   onInvite,
   onGame,
+  onVideo,
 }: {
   peerName: string;
   coromLabel?: string | null;
@@ -274,6 +280,8 @@ function Controls({
   onInvite?: () => void;
   /** Opens the Donkey table and collapses the call into a floating bar. */
   onGame?: () => void;
+  /** Voice → video: only offered on a 1:1 voice call. */
+  onVideo?: () => void;
 }) {
   const colors = useThemeColors();
   const styles = useThemedStyles(makeStyles);
@@ -323,6 +331,17 @@ function Controls({
             style={[styles.cyberPill, styles.cyberPillViolet]}>
             <View style={[styles.pillDot, { backgroundColor: brand.violet }]} />
             <Text style={[styles.pillText, { color: brand.violet }]}>INVITE</Text>
+          </TouchableOpacity>
+        ) : null}
+        {onVideo ? (
+          <TouchableOpacity
+            onPress={onVideo}
+            activeOpacity={0.75}
+            style={[styles.cyberPill, styles.cyberPillCyan]}
+            accessibilityRole="button"
+            accessibilityLabel="Ask to switch this call to video">
+            <View style={[styles.pillDot, { backgroundColor: brand.cyan }]} />
+            <Text style={[styles.pillText, { color: brand.cyan }]}>VIDEO</Text>
           </TouchableOpacity>
         ) : null}
         {onGame ? (
@@ -578,6 +597,10 @@ export default function CallLayer() {
     peerRinging,
     ringingPeers,
     minimized,
+    mode,
+    incomingMode,
+    upgrade,
+    notice,
     setCall,
   } = useCallStore();
   const { user } = useSession();
@@ -640,6 +663,28 @@ export default function CallLayer() {
   }, [phase, sessionId, error]);
 
   if (phase === 'idle') return null;
+
+  // A video call owns the whole screen from the moment it rings: the caller is
+  // asking for a face, so the answer screen shows theirs.
+  if (phase === 'ringing' && incomingMode === 'video') {
+    // `CallLayer` is a sibling of the navigator, so a full-screen surface has
+    // to be absolute — otherwise it would become a second flex child and sit
+    // under the app instead of over it.
+    return (
+      <View style={styles.bannerHost}>
+        <IncomingVideoCall />
+      </View>
+    );
+  }
+
+  // Outgoing video, connecting video and live video all share one surface.
+  if (mode === 'video' && (phase === 'ringOut' || phase === 'connecting' || phase === 'inCall')) {
+    return (
+      <View style={styles.bannerHost}>
+        <VideoCallScreen />
+      </View>
+    );
+  }
 
   // While minimized the call is a bar and the screen below is fully usable.
   if (phase === 'inCall' && minimized) return <MiniCallBar />;
@@ -769,12 +814,52 @@ export default function CallLayer() {
             />
           ) : null}
 
+          {phase === 'inCall' && upgrade === 'incoming' ? (
+            <View style={styles.upgradeCard}>
+              <Text style={styles.upgradeTitle}>{first.name} wants to switch to video</Text>
+              <View style={styles.upgradeRow}>
+                <TouchableOpacity
+                  onPress={() => respondVideoUpgrade(false)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Stay on voice"
+                  style={[styles.upgradeBtn, styles.upgradeNo]}>
+                  <Text style={styles.upgradeNoText}>NOT NOW</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => respondVideoUpgrade(true)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Turn video on"
+                  style={[styles.upgradeBtn, styles.upgradeYes]}>
+                  <Text style={styles.upgradeYesText}>TURN ON VIDEO</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          ) : null}
+
+          {phase === 'inCall' && notice ? (
+            <Text style={styles.callNotice}>{notice}</Text>
+          ) : null}
+
+          {phase === 'inCall' && upgrade === 'outgoing' ? (
+            <Text style={styles.callNotice}>Waiting for them to accept video…</Text>
+          ) : null}
+
           {phase === 'inCall' ? (
             <Controls
               peerName={first.name}
               coromLabel={isCorom ? coromLabel : null}
               onInvite={canInvite ? () => setInviteOpen(true) : undefined}
               onGame={openGame}
+              onVideo={
+                canRequestUpgrade({
+                  phase,
+                  mode,
+                  peers: list.length,
+                  isCorom,
+                })
+                  ? () => void requestVideoUpgrade()
+                  : undefined
+              }
             />
           ) : null}
         </>
@@ -982,6 +1067,33 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       backgroundColor: withAlpha(CALL_COLORS.success, 0.12),
     },
     redial: { color: brand.mint, fontSize: 11, fontWeight: '800', letterSpacing: 1.6 },
+    upgradeCard: {
+      position: 'absolute',
+      top: 112,
+      alignSelf: 'center',
+      width: '86%',
+      padding: 14,
+      borderRadius: 16,
+      borderWidth: 1,
+      borderColor: brand.mintEdge,
+      backgroundColor: 'rgba(8,18,30,0.96)',
+      gap: 10,
+      zIndex: 20,
+    },
+    upgradeTitle: { color: CALL_COLORS.text, fontSize: 14, fontWeight: '700', textAlign: 'center' },
+    upgradeRow: { flexDirection: 'row', gap: 10 },
+    upgradeBtn: { flex: 1, paddingVertical: 10, borderRadius: 20, alignItems: 'center' },
+    upgradeNo: { backgroundColor: 'rgba(255,255,255,0.12)' },
+    upgradeNoText: { color: CALL_COLORS.text, fontSize: 11.5, fontWeight: '800', letterSpacing: 1 },
+    upgradeYes: { backgroundColor: brand.mint },
+    upgradeYesText: { color: '#04121A', fontSize: 11.5, fontWeight: '800', letterSpacing: 1 },
+    callNotice: {
+      color: CALL_COLORS.subtext,
+      fontSize: 12,
+      textAlign: 'center',
+      paddingHorizontal: 28,
+      marginBottom: 4,
+    },
     peerWhisper: { color: CALL_COLORS.subtext, fontSize: 11, letterSpacing: 1, marginTop: 10 },
     inviteSheet: {
       position: 'absolute',

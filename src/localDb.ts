@@ -16,11 +16,11 @@
 
 import { open, type DB, type Scalar } from '@op-engineering/op-sqlite';
 import { emitLocalChange } from './localEvents';
-import { MMKV } from 'react-native-mmkv';
-const mmkv = MMKV.create('livon-mmkv');
+import { createMMKV } from 'react-native-mmkv';
+const mmkv = createMMKV({ id: 'livon-mmkv' });
 
 /** Bumped whenever a migration is appended below. Never reuse a number. */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export type LocalStatus = 'pending' | 'sent' | 'delivered' | 'read' | 'failed';
 
@@ -118,6 +118,31 @@ const MIGRATIONS: Migration[] = [
          ON chats(last_message_at DESC);`,
     ],
   },
+  {
+    version: 2,
+    // The denormalised preview on a chat row carried only `last_message_text`,
+    // so the local-first list (which paints from this row before a room's
+    // history has ever been fetched) described every message as plain text: a
+    // karaoke payload printed as raw JSON and a tombstone looked like the
+    // message it replaced. Store the two fields the preview needs.
+    statements: [
+      `ALTER TABLE chats ADD COLUMN last_message_kind TEXT;`,
+      `ALTER TABLE chats ADD COLUMN last_message_deleted INTEGER NOT NULL DEFAULT 0;`,
+    ],
+  },
+  {
+    version: 3,
+    // A user-created sticker is a `sticker` kind whose image is a URL on the
+    // message itself. Without these columns the room painted an empty bubble:
+    // the kind fell back to `text` and the URL had nowhere to live.
+    statements: [
+      `ALTER TABLE messages ADD COLUMN sticker_id TEXT;`,
+      `ALTER TABLE messages ADD COLUMN sticker_url TEXT;`,
+      `ALTER TABLE messages ADD COLUMN sticker_kind TEXT;`,
+      `ALTER TABLE messages ADD COLUMN sticker_duration_ms INTEGER;`,
+      `ALTER TABLE messages ADD COLUMN sticker_audio_url TEXT;`,
+    ],
+  },
 ];
 
 let handle: DB | null = null;
@@ -198,7 +223,7 @@ export function localDb(): DB {
  *   - Deletes the file and its -wal/-shm siblings if they exist as separate files.
  *   - Logs and continues silently if the files are not found or cannot be removed.
  */
-function cleanupLegacyDb(): void {
+export function cleanupLegacyDb(): void {
   // Check the once-per-install flag stored in MMKV.
   const alreadyCleaned = mmkv.getString('legacy_db_cleaned') === '1';
   if (alreadyCleaned) return;
@@ -206,7 +231,7 @@ function cleanupLegacyDb(): void {
   // If a user is signed in, the currently open DB is their per-account file.
   // Do not delete the active DB; only the legacy shared "livon" file (no suffix).
   const activeUserId = localUserId();
-  const isActiveDbLegacy = activeUserId != null && 
+  let isActiveDbLegacy = activeUserId != null && 
     (activeUserId === '' || activeUserId == null);
   if (!isActiveDbLegacy) {
     // An account is signed in, so the active DB has a user suffix; safe to
@@ -280,6 +305,10 @@ export type LocalChat = {
   peerPhotoUrl: string | null;
   lastMessageText: string | null;
   lastMessageAt: number;
+  /** Kind of that message, so the preview can say "Photo" instead of its blob. */
+  lastMessageKind: string | null;
+  /** True when the newest message is a tombstone. */
+  lastMessageDeleted: boolean;
   unreadCount: number;
   lastReadAt: number;
 };
@@ -303,12 +332,15 @@ const toChat = (row: Row): LocalChat => ({
   peerPhotoUrl: str(row.peer_photo_url),
   lastMessageText: str(row.last_message_text),
   lastMessageAt: Number(row.last_message_at ?? 0),
+  lastMessageKind: str(row.last_message_kind),
+  lastMessageDeleted: Number(row.last_message_deleted ?? 0) === 1,
   unreadCount: Number(row.unread_count ?? 0),
   lastReadAt: Number(row.last_read_at ?? 0),
 });
 
 const CHAT_COLUMNS = `id, name, avatar_url, peer_id, peer_name, peer_phone, peer_email,
-  peer_photo_url, last_message_text, last_message_at, unread_count, last_read_at`;
+  peer_photo_url, last_message_text, last_message_at, last_message_kind,
+  last_message_deleted, unread_count, last_read_at`;
 
 /**
  * Writes one chat. Omitted fields keep their stored value, and the timestamps
@@ -317,7 +349,8 @@ const CHAT_COLUMNS = `id, name, avatar_url, peer_id, peer_name, peer_phone, peer
  */
 export function upsertChatRow(chat: Partial<LocalChat> & { id: string }): void {
   localDb().executeSync(
-    `INSERT INTO chats (${CHAT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO chats (${CHAT_COLUMNS})
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        name = COALESCE(excluded.name, chats.name),
        avatar_url = COALESCE(excluded.avatar_url, chats.avatar_url),
@@ -327,6 +360,17 @@ export function upsertChatRow(chat: Partial<LocalChat> & { id: string }): void {
        peer_email = COALESCE(excluded.peer_email, chats.peer_email),
        peer_photo_url = COALESCE(excluded.peer_photo_url, chats.peer_photo_url),
        last_message_text = COALESCE(excluded.last_message_text, chats.last_message_text),
+       -- The preview columns describe ONE message, so they only move when that
+       -- message is the newest; a slow refresh must not pair last week's kind
+       -- with today's text.
+       last_message_kind = CASE
+         WHEN COALESCE(excluded.last_message_at, 0) >= COALESCE(chats.last_message_at, 0)
+         THEN COALESCE(excluded.last_message_kind, chats.last_message_kind)
+         ELSE chats.last_message_kind END,
+       last_message_deleted = CASE
+         WHEN COALESCE(excluded.last_message_at, 0) >= COALESCE(chats.last_message_at, 0)
+         THEN excluded.last_message_deleted
+         ELSE chats.last_message_deleted END,
        last_message_at = MAX(COALESCE(chats.last_message_at, 0), COALESCE(excluded.last_message_at, 0)),
        unread_count = excluded.unread_count,
        last_read_at = MAX(chats.last_read_at, excluded.last_read_at)`,
@@ -341,6 +385,8 @@ export function upsertChatRow(chat: Partial<LocalChat> & { id: string }): void {
       chat.peerPhotoUrl ?? null,
       chat.lastMessageText ?? null,
       chat.lastMessageAt ?? null,
+      chat.lastMessageKind ?? null,
+      chat.lastMessageDeleted ? 1 : 0,
       chat.unreadCount ?? 0,
       chat.lastReadAt ?? 0,
     ]
@@ -404,6 +450,11 @@ export type LocalMessage = {
   senderId: string;
   body: string | null;
   kind: string | null;
+  stickerId: string | null;
+  stickerUrl: string | null;
+  stickerKind: string | null;
+  stickerDurationMs: number | null;
+  stickerAudioUrl: string | null;
   mediaLocalPath: string | null;
   mediaPath: string | null;
   mediaUrl: string | null;
@@ -452,6 +503,11 @@ const MESSAGE_FIELDS: Array<[string, (m: NewLocalMessage) => Scalar]> = [
   ['sender_id', m => m.senderId],
   ['body', m => m.body],
   ['kind', m => m.kind],
+  ['sticker_id', m => m.stickerId],
+  ['sticker_url', m => m.stickerUrl],
+  ['sticker_kind', m => m.stickerKind],
+  ['sticker_duration_ms', m => m.stickerDurationMs],
+  ['sticker_audio_url', m => m.stickerAudioUrl],
   ['media_local_path', m => m.mediaLocalPath],
   ['media_path', m => m.mediaPath],
   ['media_url', m => m.mediaUrl],
@@ -507,6 +563,11 @@ const MESSAGE_MERGE_SET = `
   sender_id = excluded.sender_id,
   body = excluded.body,
   kind = COALESCE(excluded.kind, messages.kind),
+  sticker_id = COALESCE(excluded.sticker_id, messages.sticker_id),
+  sticker_url = COALESCE(excluded.sticker_url, messages.sticker_url),
+  sticker_kind = COALESCE(excluded.sticker_kind, messages.sticker_kind),
+  sticker_duration_ms = COALESCE(excluded.sticker_duration_ms, messages.sticker_duration_ms),
+  sticker_audio_url = COALESCE(excluded.sticker_audio_url, messages.sticker_audio_url),
   media_local_path = COALESCE(messages.media_local_path, excluded.media_local_path),
   media_path = COALESCE(excluded.media_path, messages.media_path),
   media_url = COALESCE(excluded.media_url, messages.media_url),
@@ -546,6 +607,11 @@ const toMessage = (row: Row): LocalMessage => ({
   senderId: String(row.sender_id),
   body: str(row.body),
   kind: str(row.kind),
+  stickerId: str(row.sticker_id),
+  stickerUrl: str(row.sticker_url),
+  stickerKind: str(row.sticker_kind),
+  stickerDurationMs: num(row.sticker_duration_ms),
+  stickerAudioUrl: str(row.sticker_audio_url),
   mediaLocalPath: str(row.media_local_path),
   mediaPath: str(row.media_path),
   mediaUrl: str(row.media_url),
@@ -834,10 +900,16 @@ export function pendingMessages(limit = 20): LocalMessage[] {
  * pendingMessages(50) only looks at the first 50 rows matching the backoff clock.
  */
 export function countUnsent(): number {
-  const row = localDb().executeSync(
-    `SELECT COUNT(*) AS count FROM messages WHERE status IN ('pending', 'failed')`
-  ).rows[0];
-  return Number(row?.count ?? 0);
+  try {
+    const db = localDb();
+    if (db == null) return Infinity; // fail closed: blocks data removal
+    const row = db.executeSync(
+      `SELECT COUNT(*) AS count FROM messages WHERE status IN ('pending', 'failed')`
+    ).rows[0];
+    return Number(row?.count ?? 0);
+  } catch {
+    return Infinity; // fail closed: blocks data removal on query error
+  }
 }
 
 /** Earliest moment a queued row wants another attempt (0 when none waits). */

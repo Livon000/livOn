@@ -15,7 +15,14 @@ import {
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { glow, useThemeColors, useThemedStyles, type ResolvedTheme, useTheme } from '../theme';
+import {
+  glow,
+  useThemeColors,
+  useThemedStyles,
+  type ResolvedTheme,
+  useTheme,
+  withAlpha,
+} from '../theme';
 import { BACKDROPS, backdropColors, type PickedMedia } from '../media';
 import type { MediaMusic } from '../api';
 import MusicPicker from './MusicPicker';
@@ -269,7 +276,7 @@ export default function MediaComposer({
                 style={styles.send}>
                 {sending ? (
                   <>
-                    <ActivityIndicator color={colors.bg} size="small" />
+                    <ActivityIndicator color={colors.onPrimary} size="small" />
                     <Text style={styles.sendText}>
                       SENDING · {Math.round(progress * 100)}%
                     </Text>
@@ -308,7 +315,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       paddingHorizontal: 14,
       paddingVertical: 8,
       borderBottomWidth: 1,
-      borderBottomColor: 'rgba(0, 229, 255, 0.18)',
+      borderBottomColor: withAlpha(colors.primary, 0.18),
     },
     headerBtn: { width: 70 },
     headerTitleWrap: { flex: 1, alignItems: 'center' },
@@ -328,7 +335,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       alignItems: 'center',
       justifyContent: 'center',
       borderWidth: 1,
-      borderColor: 'rgba(0, 229, 255, 0.24)',
+      borderColor: withAlpha(colors.primary, 0.24),
       ...glow(colors.glow, 18, 0.2),
     },
     backdropCopy: { ...ABS, width: undefined, height: undefined },
@@ -384,8 +391,8 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       alignItems: 'center',
       borderRadius: 16,
       borderWidth: 1,
-      borderColor: 'rgba(0, 229, 255, 0.28)',
-      backgroundColor: 'rgba(9, 15, 27, 0.8)',
+      borderColor: withAlpha(colors.primary, 0.28),
+      backgroundColor: colors.surface,
       padding: 10,
     },
     musicCardPressed: { opacity: 0.85 },
@@ -395,12 +402,12 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       borderRadius: 16,
       borderWidth: 1,
       borderStyle: 'dashed',
-      borderColor: 'rgba(0, 229, 255, 0.34)',
-      backgroundColor: 'rgba(9, 15, 27, 0.6)',
+      borderColor: withAlpha(colors.primary, 0.34),
+      backgroundColor: colors.surface,
       padding: 12,
     },
     addMusicGlyph: { color: colors.accent, fontSize: 20, marginRight: 12 },
-    musicArt: { width: 44, height: 44, borderRadius: 11, backgroundColor: '#0B1220' },
+    musicArt: { width: 44, height: 44, borderRadius: 11, backgroundColor: colors.background },
     musicArtEmpty: { alignItems: 'center', justifyContent: 'center' },
     musicArtGlyph: { color: colors.accent, fontSize: 18 },
     musicBody: { flex: 1, marginLeft: 11, marginRight: 8 },
@@ -412,7 +419,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       borderRadius: 14,
       alignItems: 'center',
       justifyContent: 'center',
-      backgroundColor: 'rgba(255, 77, 109, 0.12)',
+      backgroundColor: withAlpha(colors.error, 0.12),
     },
     removeText: { color: colors.danger, fontSize: 12 },
     chevron: { color: colors.subtext, fontSize: 22 },
@@ -420,25 +427,25 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       flex: 1,
       borderRadius: 14,
       borderWidth: 1,
-      borderColor: 'rgba(22, 36, 61, 0.9)',
-      backgroundColor: 'rgba(9, 15, 27, 0.6)',
+      borderColor: colors.outline,
+      backgroundColor: colors.surface,
       paddingVertical: 10,
       alignItems: 'center',
       marginRight: 8,
     },
     limitChipOn: {
-      borderColor: 'rgba(0, 229, 255, 0.6)',
-      backgroundColor: 'rgba(0, 229, 255, 0.1)',
+      borderColor: withAlpha(colors.primary, 0.6),
+      backgroundColor: withAlpha(colors.primary, 0.1),
     },
     limitLabel: { color: colors.text, fontSize: 13, fontWeight: '700' },
     limitLabelOn: { color: colors.accent },
     limitHint: { color: colors.subtext, fontSize: 9.5, marginTop: 2, letterSpacing: 0.4 },
-    limitHintOn: { color: 'rgba(0, 229, 255, 0.75)' },
+    limitHintOn: { color: withAlpha(colors.primary, 0.75) },
     caption: {
       borderRadius: 14,
       borderWidth: 1,
-      borderColor: 'rgba(22, 36, 61, 0.9)',
-      backgroundColor: 'rgba(9, 15, 27, 0.6)',
+      borderColor: colors.outline,
+      backgroundColor: colors.surface,
       color: colors.text,
       fontSize: 14,
       paddingHorizontal: 14,
@@ -452,8 +459,8 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       paddingTop: 8,
       paddingBottom: 6,
       borderTopWidth: 1,
-      borderTopColor: 'rgba(0, 229, 255, 0.12)',
-      backgroundColor: 'rgba(5, 7, 13, 0.96)',
+      borderTopColor: withAlpha(colors.primary, 0.12),
+      backgroundColor: colors.surface,
     },
     sendWrap: { marginBottom: 8 },
     send: {
@@ -465,11 +472,11 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       ...glow(colors.glow, 18, 0.35),
     },
     sendText: {
-      color: colors.bg,
+      color: colors.onPrimary,
       fontSize: 13,
       fontWeight: '800',
       letterSpacing: 2.4,
       marginLeft: 8,
     },
-    sendChevron: { color: colors.bg, fontSize: 22, fontWeight: '800', marginLeft: 8, marginTop: -2 },
+    sendChevron: { color: colors.onPrimary, fontSize: 22, fontWeight: '800', marginLeft: 8, marginTop: -2 },
   });

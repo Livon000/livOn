@@ -1,10 +1,11 @@
 <resources>
-    <color name="livonBackground">#05070D</color>
-    <color name="livonHeader">#070B14</color>
-    <!-- Accent used to tint push notifications (matches the app's cyan) -->
-    <color name="notification_accent">#00E5FF</color>
-    <!-- Launch splash background. The app itself is dark-only, so the splash is
-         dark on every device: a light-mode splash would flash white and then jump
-         to the dark UI. Matches @color/livonBackground. -->
-    <color name="splashBackground">#05070D</color>
+    <!-- The app palette (src/theme/palette.ts) in native form: the window does
+         not wait for JS to paint, so these must match its dark preset. -->
+    <color name="livonBackground">#0B132B</color>
+    <color name="livonHeader">#091021</color>
+    <!-- Accent used to tint push notifications (matches the app's teal) -->
+    <color name="notification_accent">#5BC0BE</color>
+    <!-- Launch splash background, with the livOn ribbon mark centred on top
+         (drawable-*/splash_logo.png). Deep navy: dark mode is the default. -->
+    <color name="splashBackground">#0B132B</color>
 </resources>

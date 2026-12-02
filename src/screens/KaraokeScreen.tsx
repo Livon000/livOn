@@ -585,7 +585,7 @@ export default function KaraokeScreen({ visible, onClose, onSend }: Props) {
                       disabled={sending}
                       style={[styles.action, styles.actionHot]}>
                       {sending ? (
-                        <ActivityIndicator size="small" color="#05070D" />
+                        <ActivityIndicator size="small" color={colors.onPrimary} />
                       ) : (
                         <Text style={styles.actionHotText}>SEND</Text>
                       )}
@@ -675,7 +675,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
     },
     pickBtn: { marginTop: 24, borderRadius: 16, overflow: 'hidden' },
     pickFill: { paddingHorizontal: 30, paddingVertical: 14 },
-    pickText: { color: '#05070D', fontSize: 12, fontWeight: '800', letterSpacing: 1.6 },
+    pickText: { color: colors.onPrimary, fontSize: 12, fontWeight: '800', letterSpacing: 1.6 },
     body: { flex: 1, marginTop: 16 },
     bodyContent: { paddingBottom: 12 },
     trackCard: {
@@ -785,8 +785,8 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       justifyContent: 'center',
       paddingVertical: 15,
     },
-    recordGlyph: { color: '#05070D', fontSize: 13, marginRight: 9 },
-    recordText: { color: '#05070D', fontSize: 12.5, fontWeight: '800', letterSpacing: 1.8 },
+    recordGlyph: { color: colors.onPrimary, fontSize: 13, marginRight: 9 },
+    recordText: { color: colors.onPrimary, fontSize: 12.5, fontWeight: '800', letterSpacing: 1.8 },
     recordLive: {
       marginTop: 14,
       alignItems: 'center',
@@ -859,7 +859,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       backgroundColor: colors.accent,
       ...glow(colors.accent, 12, 0.4),
     },
-    actionHotText: { color: '#05070D', fontSize: 11.5, fontWeight: '800', letterSpacing: 1.6 },
+    actionHotText: { color: colors.onPrimary, fontSize: 11.5, fontWeight: '800', letterSpacing: 1.6 },
     tip: {
       color: 'rgba(107, 140, 174, 0.7)',
       fontSize: 10,

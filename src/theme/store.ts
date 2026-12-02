@@ -35,7 +35,8 @@ import {
 const STORAGE_KEY = 'livon:theme:v1';
 /** The key the pre-MMKV build used. Read once, then never again. */
 const LEGACY_STORAGE_KEY = 'livon:theme:v1';
-const DEFAULT_PRESET: PresetId = 'light';
+/** Dark first: a fresh install opens on the navy/teal palette. */
+const DEFAULT_PRESET: PresetId = 'dark';
 
 /** What the user picked in Settings → Appearance. */
 export type AppearanceChoice = 'light' | 'dark' | 'system';
@@ -106,7 +107,16 @@ type ThemeState = {
 };
 
 /** Colour tokens whose change invalidates each gradient group. */
-const SURFACE_TOKENS: (keyof ThemeColors)[] = ['bg', 'panel', 'panelAlt', 'header', 'headerDark', 'text'];
+const SURFACE_TOKENS: (keyof ThemeColors)[] = [
+  'bg',
+  'panel',
+  'panelAlt',
+  'header',
+  'headerDark',
+  'text',
+  'chatBar',
+  'chatBackground',
+];
 
 /* ------------------------------------------------------------------ *
  * Storage
@@ -159,6 +169,8 @@ function gradientsFor(
   if (SURFACE_TOKENS.some(key => touched.has(key))) {
     next.glassHeader = derived.glassHeader;
     next.glassBar = derived.glassBar;
+    next.chatHeader = derived.chatHeader;
+    next.chatBar = derived.chatBar;
     next.glassPanel = derived.glassPanel;
     next.header = derived.header;
     next.voiceGlass = derived.voiceGlass;
@@ -175,12 +187,15 @@ function gradientsFor(
 
 export function sanitizeColors(input: unknown): Partial<ThemeColors> {
   if (!input || typeof input !== 'object') return {};
-  const out: Partial<ThemeColors> = {};
+  const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    // Every token here is a colour; the one numeric role (the wallpaper wash
+    // strength) lives in ChatPrefs, not in ThemeColors.
+    if (typeof value !== 'string') continue;
     const hex = normalizeHex(value);
-    if (hex) out[key as keyof ThemeColors] = hex;
+    if (hex) out[key] = hex;
   }
-  return out;
+  return out as Partial<ThemeColors>;
 }
 
 export function sanitizeChat(input: unknown): Partial<ChatPrefs> {

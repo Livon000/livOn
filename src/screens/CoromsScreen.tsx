@@ -17,6 +17,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import LinearGradient from 'react-native-linear-gradient';
 import { useFocusEffect } from '@react-navigation/native';
+import { createMMKV } from 'react-native-mmkv';
 import { api, type CoromSummary } from '../api';
 import { useSession } from '../SessionContext';
 import { useChatStore } from '../chatStore';
@@ -26,13 +27,50 @@ import { haptic } from '../haptics';
 import { formatListTime, glow, TYPOGRAPHY, useThemeColors, useThemedStyles, withAlpha, type ResolvedTheme, useTheme } from '../theme';
 import { parseInviteToken, scanQr, supportsQr } from '../qr';
 
+/**
+ * Last successful corom list, per account.
+ *
+ * `api.coroms()` needs a memberships call plus one round trip per corom, so a
+ * cold tab spends a second or two with nothing to show. MMKV reads
+ * synchronously, so the list the user saw last is on screen in the first frame
+ * and the fetch only refreshes it — no spinner flash between visits.
+ */
+const coromCache = (() => {
+  try {
+    return createMMKV({ id: 'livon-coroms' });
+  } catch {
+    return null;
+  }
+})();
+
+function cachedCoroms(userId?: string): CoromSummary[] {
+  if (!coromCache || !userId) return [];
+  try {
+    const raw = coromCache.getString(`coroms:${userId}`);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return Array.isArray(parsed) ? (parsed as CoromSummary[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function storeCoroms(userId: string | undefined, list: CoromSummary[]) {
+  if (!coromCache || !userId) return;
+  try {
+    coromCache.set(`coroms:${userId}`, JSON.stringify(list));
+  } catch {
+    // Best effort: a cold tab just shows the spinner again.
+  }
+}
+
 export default function CoromsScreen({ navigation }: any) {
   const colors = useThemeColors();
   const gradients = useTheme().gradients;
   const styles = useThemedStyles(makeStyles);
   const { user } = useSession();
-  const [coroms, setCoroms] = useState<CoromSummary[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Seeded from the cache so a returning user never sees an empty list flash.
+  const [coroms, setCoroms] = useState<CoromSummary[]>(() => cachedCoroms(user?.id));
+  const [loading, setLoading] = useState(() => cachedCoroms(user?.id).length === 0);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [joining, setJoining] = useState(false);
@@ -41,10 +79,26 @@ export default function CoromsScreen({ navigation }: any) {
   const [name, setName] = useState('Corom');
   const [creating, setCreating] = useState(false);
 
+  // `load` is memoised with no deps; the id it writes the cache under is read
+  // from a ref so a sign-in that lands later still files the list correctly.
+  const userIdRef = React.useRef(user?.id);
+  userIdRef.current = user?.id;
+
+  // The session restores after the first render, so the cached list is picked
+  // up as soon as the account is known — still well before `api.coroms()`.
+  React.useEffect(() => {
+    if (!user?.id || coroms.length > 0) return;
+    const cached = cachedCoroms(user.id);
+    if (cached.length === 0) return;
+    setCoroms(cached);
+    setLoading(false);
+  }, [user?.id, coroms.length]);
+
   const load = useCallback(async () => {
     try {
       const res = await api.coroms();
       setCoroms(res.coroms);
+      storeCoroms(userIdRef.current, res.coroms);
       // Same head start the 1:1 list gets: opening a corom should hit the
       // persisted history instead of a spinner.
       useChatStore
@@ -197,15 +251,21 @@ export default function CoromsScreen({ navigation }: any) {
   };
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
+    <SafeAreaView style={styles.safe} edges={['top']}>
       <LinearGradient
         colors={gradients.glassHeader}
         start={{ x: 0, y: 0 }}
         end={{ x: 0, y: 1 }}
         style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.back}>
-          <Text style={styles.backText}>‹</Text>
-        </TouchableOpacity>
+        {navigation.getState()?.type !== 'tab' && navigation.canGoBack() ? (
+          <TouchableOpacity onPress={() => navigation.goBack()} style={styles.back}>
+            <Text style={styles.backText}>‹</Text>
+          </TouchableOpacity>
+        ) : (
+          // Coroms is a tab destination: as the root of its tab there is
+          // nothing behind it, so the slot stays but the chevron goes.
+          <View style={styles.back} />
+        )}
         <View style={styles.headerText}>
           <Text style={styles.headerTitle}>COROM CHATS</Text>
           <Text style={styles.headerSub}>private groups · invite by QR only</Text>
@@ -269,7 +329,10 @@ export default function CoromsScreen({ navigation }: any) {
               </TouchableOpacity>
             </View>
           }
-          contentContainerStyle={coroms.length === 0 ? styles.emptyContent : undefined}
+          contentContainerStyle={[
+            styles.listContent,
+            coroms.length === 0 && styles.emptyContent,
+          ]}
         />
       )}
 
@@ -429,17 +492,19 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       minWidth: 22,
       height: 22,
       borderRadius: 11,
-      backgroundColor: colors.accent,
+      backgroundColor: colors.primary,
       alignItems: 'center',
       justifyContent: 'center',
       paddingHorizontal: 6,
       marginLeft: 8,
-      ...glow(colors.accent, 10, 0.8),
+      ...glow(colors.primary, 10, 0.8),
     },
-    badgeText: { color: colors.bg, fontSize: 12, fontWeight: '800' },
+    badgeText: { color: colors.onPrimary, fontSize: 12, fontWeight: '800' },
     sep: { height: 1, backgroundColor: colors.border, marginLeft: 82 },
 
     loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+    // Room for the floating tab bar the list scrolls under.
+    listContent: { paddingBottom: 120 },
     emptyContent: { flexGrow: 1 },
     empty: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 34 },
     emptyTitle: {
@@ -517,9 +582,9 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       paddingHorizontal: 18,
       paddingVertical: 11,
       borderRadius: 12,
-      backgroundColor: colors.accent,
+      backgroundColor: colors.primary,
       alignItems: 'center',
-      ...glow(colors.accent, 10, 0.5),
+      ...glow(colors.primary, 10, 0.5),
     },
-    createText: { color: colors.bg, fontSize: 12, fontWeight: '800', letterSpacing: 1.4 },
+    createText: { color: colors.onPrimary, fontSize: 12, fontWeight: '800', letterSpacing: 1.4 },
   });

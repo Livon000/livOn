@@ -1,6 +1,8 @@
 package com.livon
 
 import android.app.Activity
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.media.AudioAttributes
@@ -9,6 +11,7 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Base64
 import com.facebook.react.bridge.ActivityEventListener
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.BaseActivityEventListener
@@ -18,6 +21,7 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -209,6 +213,195 @@ class LivonMediaModule(private val reactContext: ReactApplicationContext) :
           }
         }
         .start()
+  }
+
+  /**
+   * Samples up to `maxMs` of a video or GIF into JPEG frames for the sticker
+   * studio. Decoding happens natively (MediaMetadataRetriever / Movie) because
+   * a WebView cannot seek a file it was not served, and canvas animation
+   * frames must come from somewhere the page can draw.
+   *
+   * Resolves `{ frames: [base64], durationMs, width, height, fps }`.
+   */
+  @ReactMethod
+  fun stickerFrames(
+      uriString: String,
+      maxMs: Double,
+      fps: Int,
+      maxSize: Int,
+      promise: Promise
+  ) {
+    Thread {
+          try {
+            val isGif = uriString.lowercase().let { it.endsWith(".gif") || it.contains("image/gif") }
+            val frames = ArrayList<String>()
+            var durationMs = 0
+            var width = maxSize
+            var height = maxSize
+            val stepMs = 1000.0 / fps.coerceIn(2, 30)
+
+            if (isGif) {
+              // Movie needs a real path; copy a content:// URI into the cache.
+              val file =
+                  if (uriString.startsWith("content://")) {
+                    val dest = File(reactContext.cacheDir, "gif-${System.currentTimeMillis()}.gif")
+                    reactContext.contentResolver.openInputStream(Uri.parse(uriString))?.use { input ->
+                      dest.outputStream().use { input.copyTo(it) }
+                    }
+                    dest
+                  } else {
+                    File(uriString.removePrefix("file://"))
+                  }
+              val movie = android.graphics.Movie.decodeFile(file.absolutePath)
+                  ?: throw IllegalStateException("That GIF could not be read")
+              durationMs = movie.duration().coerceAtLeast(200).coerceAtMost(maxMs.toInt())
+              val scale =
+                  if (maxSize > 0 && movie.width() > maxSize) maxSize.toFloat() / movie.width() else 1f
+              width = (movie.width() * scale).toInt().coerceAtLeast(1)
+              height = (movie.height() * scale).toInt().coerceAtLeast(1)
+              var t = 0.0
+              while (t < durationMs && frames.size < 90) {
+                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(bitmap)
+                canvas.scale(scale, scale)
+                movie.setTime(t.toInt())
+                movie.draw(canvas, 0f, 0f)
+                frames.add(jpegBase64(bitmap))
+                bitmap.recycle()
+                t += stepMs
+              }
+              movie.setTime(0)
+            } else {
+              val retriever = MediaMetadataRetriever()
+              try {
+                if (uriString.startsWith("content://")) {
+                  retriever.setDataSource(reactContext, Uri.parse(uriString))
+                } else {
+                  retriever.setDataSource(uriString.removePrefix("file://"))
+                }
+                val total =
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                        ?: 0L
+                durationMs = total.coerceAtMost(maxMs.toLong()).toInt()
+                var t = 0.0
+                while (t < durationMs && frames.size < 90) {
+                  val frame = retriever.getFrameAtTime(
+                      (t * 1000).toLong(),
+                      MediaMetadataRetriever.OPTION_CLOSEST
+                  ) ?: break
+                  val scale = if (maxSize > 0 && frame.width > maxSize) maxSize.toFloat() / frame.width else 1f
+                  width = (frame.width * scale).toInt().coerceAtLeast(1)
+                  height = (frame.height * scale).toInt().coerceAtLeast(1)
+                  val scaled = Bitmap.createScaledBitmap(frame, width, height, true)
+                  frames.add(jpegBase64(scaled))
+                  if (scaled !== frame) frame.recycle()
+                  scaled.recycle()
+                  t += stepMs
+                }
+              } finally {
+                retriever.release()
+              }
+            }
+
+            if (frames.isEmpty()) {
+              promise.reject("frames_failed", "No frames could be read from that clip")
+              return@Thread
+            }
+            promise.resolve(
+                Arguments.createMap().apply {
+                  putArray("frames", Arguments.createArray().apply { frames.forEach { pushString(it) } })
+                  putInt("durationMs", durationMs)
+                  putInt("width", width)
+                  putInt("height", height)
+                  putInt("fps", fps)
+                })
+          } catch (e: Exception) {
+            promise.reject("frames_failed", e.message, e)
+          }
+        }
+        .start()
+  }
+
+  private fun jpegBase64(bitmap: Bitmap): String {
+    val out = ByteArrayOutputStream()
+    bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
+    return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+  }
+
+  /**
+   * Writes a `data:image/...;base64,...` string (or bare base64) to a cache
+   * file the streaming uploader can send. Keeping this native means a 2 MB
+   * source photo never has to be decoded onto the JS heap.
+   */
+  @ReactMethod
+  fun writeBase64(data: String, extension: String, promise: Promise) {
+    try {
+      val clean = if (data.contains("base64,")) data.substringAfter("base64,") else data
+      val bytes = Base64.decode(clean, Base64.DEFAULT)
+      val dir = File(reactContext.cacheDir, "stickers").apply { mkdirs() }
+      val safeExt = extension.lowercase().replace(Regex("[^a-z0-9]"), "").ifEmpty { "webp" }
+      val dest = File(dir, "sticker-${System.currentTimeMillis()}-${(0..9999).random()}.$safeExt")
+      FileOutputStream(dest).use { it.write(bytes) }
+      promise.resolve("file://${dest.absolutePath}")
+    } catch (e: Exception) {
+      promise.reject("write_failed", e.message, e)
+    }
+  }
+
+  /**
+   * Reads an image off the system clipboard. Android exposes pasted images as a
+   * content:// URI (or, for apps that copy raw bytes, as intent data); neither
+   * is reachable from JavaScript.
+   */
+  @ReactMethod
+  fun pasteImage(promise: Promise) {
+    try {
+      val manager =
+          reactContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+      val clip = manager?.primaryClip
+      if (clip == null || clip.itemCount == 0) {
+        promise.resolve(null)
+        return
+      }
+      val item = clip.getItemAt(0)
+      val uri = item.uri
+      if (uri == null) {
+        val text = item.text?.toString() ?: item.htmlText ?: ""
+        if (text.startsWith("data:image/") && text.contains("base64,")) {
+          promise.resolve(
+              Arguments.createMap().apply {
+                putString("dataUrl", text)
+                putString("mime", text.substringAfter("data:").substringBefore(';'))
+              })
+          return
+        }
+        promise.resolve(null)
+        return
+      }
+      val mime = reactContext.contentResolver.getType(uri) ?: "image/jpeg"
+      if (!mime.startsWith("image/")) {
+        promise.resolve(null)
+        return
+      }
+      val bytes =
+          reactContext.contentResolver.openInputStream(uri)?.use { input ->
+            val buffer = ByteArrayOutputStream()
+            input.copyTo(buffer)
+            buffer.toByteArray()
+          }
+      if (bytes == null) {
+        promise.resolve(null)
+        return
+      }
+      val dataUrl = "data:$mime;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+      promise.resolve(
+          Arguments.createMap().apply {
+            putString("dataUrl", dataUrl)
+            putString("mime", mime)
+          })
+    } catch (e: Exception) {
+      promise.reject("paste_failed", e.message, e)
+    }
   }
 
   /** Average luminance (0..255) of a tiny sample, used to skip black frames. */

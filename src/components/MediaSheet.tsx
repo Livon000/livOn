@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { glow, useThemedStyles, type ResolvedTheme, useTheme } from '../theme';
+import { glow, useThemedStyles, type ResolvedTheme, useTheme, withAlpha } from '../theme';
 import type { MediaKind, MediaSource } from '../media';
 
 type Props = {
@@ -72,7 +72,9 @@ const OPTIONS: Option[] = [
  * live or picked from the library.
  */
 export default function MediaSheet({ visible, onClose, onPick, onKaraoke }: Props) {
-  const gradients = useTheme().gradients;
+  const theme = useTheme();
+  const gradients = theme.gradients;
+  const rippleTint = withAlpha(theme.colors.primary, 0.14);
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const [target, setTarget] = useState<Option | null>(null);
@@ -126,7 +128,7 @@ export default function MediaSheet({ visible, onClose, onPick, onKaraoke }: Prop
                 <Pressable
                   onPress={() => chooseSource('camera')}
                   style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-                  android_ripple={{ color: 'rgba(0, 229, 255, 0.10)' }}>
+                  android_ripple={{ color: rippleTint }}>
                   <View style={styles.icon}>
                     <Text style={styles.glyph}>{isVideo ? '🎥' : '📸'}</Text>
                   </View>
@@ -147,7 +149,7 @@ export default function MediaSheet({ visible, onClose, onPick, onKaraoke }: Prop
                 <Pressable
                   onPress={() => chooseSource('library')}
                   style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-                  android_ripple={{ color: 'rgba(0, 229, 255, 0.10)' }}>
+                  android_ripple={{ color: rippleTint }}>
                   <View style={styles.icon}>
                     <Text style={styles.glyph}>🖼️</Text>
                   </View>
@@ -175,7 +177,7 @@ export default function MediaSheet({ visible, onClose, onPick, onKaraoke }: Prop
                       onKaraoke();
                     }}
                     style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-                    android_ripple={{ color: 'rgba(0, 229, 255, 0.10)' }}>
+                    android_ripple={{ color: rippleTint }}>
                     <View style={[styles.icon, styles.karaokeIcon]}>
                       <Text style={styles.glyph}>🎤</Text>
                     </View>
@@ -193,7 +195,7 @@ export default function MediaSheet({ visible, onClose, onPick, onKaraoke }: Prop
                       key={`${option.kind}-${option.viewLimit}`}
                       onPress={() => setTarget(option)}
                       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-                      android_ripple={{ color: 'rgba(0, 229, 255, 0.10)' }}>
+                      android_ripple={{ color: rippleTint }}>
                       <View style={styles.icon}>
                         <Text style={styles.glyph}>{option.glyph}</Text>
                       </View>
@@ -229,7 +231,9 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
   StyleSheet.create({
     backdrop: {
       flex: 1,
-      backgroundColor: 'rgba(2, 4, 10, 0.78)',
+      // Navy scrim in both schemes: the sheet is the same glass in either
+      // theme, and a light scrim would wash the sheet out behind it.
+      backgroundColor: withAlpha(colors.navBar, 0.72),
       justifyContent: 'flex-end',
     },
     sheetWrap: { width: '100%' },
@@ -238,7 +242,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       borderTopRightRadius: 28,
       borderWidth: 1,
       borderBottomWidth: 0,
-      borderColor: 'rgba(0, 229, 255, 0.22)',
+      borderColor: colors.outline,
       paddingHorizontal: 18,
       paddingTop: 10,
       ...glow(colors.glow, 26, 0.28),
@@ -248,11 +252,11 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       width: 42,
       height: 4,
       borderRadius: 2,
-      backgroundColor: 'rgba(107, 140, 174, 0.55)',
+      backgroundColor: withAlpha(colors.onSurface, 0.3),
       marginBottom: 8,
     },
     eyebrow: {
-      color: colors.accentDim,
+      color: colors.primaryText,
       fontSize: 10,
       letterSpacing: 2.4,
       fontWeight: '700',
@@ -266,13 +270,13 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       marginBottom: 10,
     },
     backText: {
-      color: colors.accent,
+      color: colors.primaryText,
       fontSize: 10,
       letterSpacing: 1.6,
       fontWeight: '800',
     },
     title: {
-      color: colors.text,
+      color: colors.onSurface,
       fontSize: 16,
       fontWeight: '700',
       marginBottom: 10,
@@ -286,52 +290,54 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       paddingHorizontal: 12,
       borderRadius: 14,
       borderWidth: 1,
-      borderColor: 'rgba(22, 36, 61, 0.9)',
-      backgroundColor: 'rgba(9, 15, 27, 0.66)',
+      borderColor: colors.outline,
+      backgroundColor: colors.surface,
       marginBottom: 6,
     },
-    rowPressed: { backgroundColor: 'rgba(0, 229, 255, 0.06)' },
+    rowPressed: { backgroundColor: colors.surfaceAlt },
     icon: {
       width: 32,
       height: 32,
       borderRadius: 12,
       alignItems: 'center',
       justifyContent: 'center',
-      backgroundColor: 'rgba(0, 229, 255, 0.08)',
+      backgroundColor: withAlpha(colors.primary, 0.12),
       borderWidth: 1,
-      borderColor: 'rgba(0, 229, 255, 0.22)',
+      borderColor: withAlpha(colors.primary, 0.28),
       marginRight: 12,
     },
-    glyph: { fontSize: 17, color: colors.accent },
+    glyph: { fontSize: 17 },
+    // Karaoke keeps a second accent so it does not read as "just another
+    // photo option": the bright brand teal as a wash, never as ink.
     karaokeIcon: {
-      backgroundColor: 'rgba(124, 92, 255, 0.14)',
-      borderColor: 'rgba(124, 92, 255, 0.4)',
+      backgroundColor: withAlpha(colors.accentHighlight, 0.2),
+      borderColor: withAlpha(colors.accentHighlight, 0.45),
     },
     body: { flex: 1 },
-    label: { color: colors.text, fontSize: 15, fontWeight: '600' },
-    hint: { color: colors.subtext, fontSize: 11.5, marginTop: 2 },
+    label: { color: colors.onSurface, fontSize: 15, fontWeight: '600' },
+    hint: { color: colors.onSurfaceMuted, fontSize: 11.5, marginTop: 2 },
     badge: {
       borderRadius: 8,
       borderWidth: 1,
-      borderColor: 'rgba(255, 176, 32, 0.5)',
+      borderColor: withAlpha(colors.warning, 0.5),
       paddingHorizontal: 7,
       paddingVertical: 2,
       marginRight: 8,
     },
     badgeText: { color: colors.warning, fontSize: 10, fontWeight: '800' },
-    chevron: { color: colors.subtext, fontSize: 22, marginLeft: 2 },
+    chevron: { color: colors.onSurfaceMuted, fontSize: 22, marginLeft: 2 },
     cancel: {
       marginTop: 4,
       height: 44,
       borderRadius: 14,
       borderWidth: 1,
-      borderColor: 'rgba(22, 36, 61, 0.9)',
+      borderColor: colors.outline,
       alignItems: 'center',
       justifyContent: 'center',
     },
-    cancelPressed: { backgroundColor: 'rgba(0, 229, 255, 0.06)' },
+    cancelPressed: { backgroundColor: colors.surfaceAlt },
     cancelText: {
-      color: colors.subtext,
+      color: colors.onSurfaceMuted,
       fontSize: 12,
       fontWeight: '800',
       letterSpacing: 2,

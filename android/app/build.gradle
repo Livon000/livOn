@@ -83,8 +83,8 @@ android {
         applicationId "com.livon"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 55
-        versionName "1.0.54"
+        versionCode 60
+        versionName "1.0.59"
         // Allow plain-HTTP calls to the local dev API server (10.0.2.2 = host machine).
         manifestPlaceholders = [usesCleartextTraffic: "true", authScheme: "livon"]
     }

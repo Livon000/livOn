@@ -8,7 +8,14 @@ import {
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { glow, useThemedStyles, type ResolvedTheme, useTheme } from '../theme';
+import {
+  glow,
+  useThemeColors,
+  useThemedStyles,
+  type ResolvedTheme,
+  useTheme,
+  withAlpha,
+} from '../theme';
 
 const REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
 
@@ -16,7 +23,7 @@ type Props = {
   visible: boolean;
   /** Trimmed snippet of the bubble being acted on. */
   preview: string;
-  kind: 'text' | 'voice' | 'image' | 'video';
+  kind: 'text' | 'voice' | 'image' | 'video' | 'sticker' | 'call';
   /** A voice row that is really a karaoke drop. */
   karaoke?: boolean;
   /** Message is mine — only then can it be deleted for both sides. */
@@ -40,6 +47,10 @@ type Props = {
   onDeleteForEveryone: () => void;
   /** Opens the "Forward to…" picker. */
   onForward: () => void;
+  /** Enters multi-select, starting with this message. */
+  onSelect?: () => void;
+  /** A photo can be turned into a personal sticker. */
+  onMakeSticker?: () => void;
 };
 
 function ActionRow({
@@ -56,11 +67,12 @@ function ActionRow({
   onPress: () => void;
 }) {
   const styles = useThemedStyles(makeStyles);
+  const colors = useThemeColors();
   return (
     <Pressable
       onPress={onPress}
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-      android_ripple={{ color: 'rgba(0, 229, 255, 0.10)', borderless: false }}>
+      android_ripple={{ color: withAlpha(colors.primary, 0.1), borderless: false }}>
       <View style={[styles.rowIcon, danger && styles.rowIconDanger]}>
         <Text style={[styles.rowGlyph, danger && styles.rowGlyphDanger]}>{glyph}</Text>
       </View>
@@ -90,13 +102,17 @@ export default function MessageActions({
   onRemoveReaction,
   onEdit,
   onReply,
+  onSelect,
+  onMakeSticker,
   onClose,
   onDeleteForMe,
   onDeleteForEveryone,
 }: Props) {
-  const gradients = useTheme().gradients;
+  const theme = useTheme();
+  const gradients = theme.gradients;
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
+  const ripple = withAlpha(theme.colors.primary, 0.12);
   const canDeleteForEveryone = mine && !deleted;
   const showForward = canForward && !deleted;
   return (
@@ -127,7 +143,7 @@ export default function MessageActions({
                     styles.emojiChip,
                     pressed && styles.emojiChipPressed,
                   ]}
-                  android_ripple={{ color: 'rgba(0, 229, 255, 0.12)', borderless: false }}>
+                  android_ripple={{ color: ripple, borderless: false }}>
                   <Text style={styles.emojiGlyph}>{emoji}</Text>
                 </Pressable>
               ))}
@@ -146,6 +162,8 @@ export default function MessageActions({
                 ? 'NEURAL DROP'
                 : kind === 'image' || kind === 'video'
                 ? 'MEDIA'
+                : kind === 'sticker'
+                ? 'STICKER'
                 : 'MESSAGE'}
             </Text>
             <View style={styles.previewCard}>
@@ -179,6 +197,14 @@ export default function MessageActions({
                   onPress={onEdit}
                 />
               ) : null}
+              {!deleted && onMakeSticker ? (
+                <ActionRow
+                  glyph="✨"
+                  label="Make sticker"
+                  hint="Cut it out and save it to your packs"
+                  onPress={onMakeSticker}
+                />
+              ) : null}
               <ActionRow
                 glyph="⌫"
                 label="Delete for me"
@@ -202,12 +228,20 @@ export default function MessageActions({
                   onPress={onForward}
                 />
               )}
+              {!deleted && onSelect ? (
+                <ActionRow
+                  glyph="☑"
+                  label="Select"
+                  hint="Forward several messages at once"
+                  onPress={onSelect}
+                />
+              ) : null}
             </View>
 
             <Pressable
               onPress={onClose}
               style={({ pressed }) => [styles.cancel, pressed && styles.cancelPressed]}
-              android_ripple={{ color: 'rgba(0, 229, 255, 0.10)' }}>
+              android_ripple={{ color: ripple }}>
               <Text style={styles.cancelText}>CANCEL</Text>
             </Pressable>
           </LinearGradient>
@@ -226,7 +260,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       marginBottom: 8,
       borderRadius: 28,
       borderWidth: 1,
-      borderColor: 'rgba(0, 229, 255, 0.22)',
+      borderColor: withAlpha(colors.primary, 0.22),
       paddingHorizontal: 8,
       paddingVertical: 8,
       ...glow(colors.glow, 18, 0.24),
@@ -240,7 +274,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       borderRadius: 18,
     },
     emojiChipPressed: {
-      backgroundColor: 'rgba(0, 229, 255, 0.10)',
+      backgroundColor: withAlpha(colors.primary, 0.10),
     },
     emojiGlyph: {
       fontSize: 24,
@@ -248,7 +282,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
     },
     backdrop: {
       flex: 1,
-      backgroundColor: 'rgba(2, 4, 10, 0.78)',
+      backgroundColor: withAlpha(colors.navBar, 0.8),
       justifyContent: 'flex-end',
     },
     sheetWrap: {
@@ -259,7 +293,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       borderTopRightRadius: 28,
       borderWidth: 1,
       borderBottomWidth: 0,
-      borderColor: 'rgba(0, 229, 255, 0.22)',
+      borderColor: withAlpha(colors.primary, 0.22),
       paddingHorizontal: 18,
       paddingTop: 10,
       ...glow(colors.glow, 26, 0.28),
@@ -269,7 +303,7 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       width: 42,
       height: 4,
       borderRadius: 2,
-      backgroundColor: 'rgba(107, 140, 174, 0.55)',
+      backgroundColor: withAlpha(colors.onSurface, 0.3),
       marginBottom: 14,
     },
     eyebrow: {
@@ -283,8 +317,8 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
     previewCard: {
       borderRadius: 14,
       borderWidth: 1,
-      borderColor: 'rgba(30, 77, 107, 0.55)',
-      backgroundColor: 'rgba(7, 12, 22, 0.72)',
+      borderColor: colors.outline,
+      backgroundColor: colors.surface,
       paddingHorizontal: 14,
       paddingVertical: 12,
       marginBottom: 16,
@@ -301,8 +335,8 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
     actions: {
       borderRadius: 16,
       borderWidth: 1,
-      borderColor: 'rgba(22, 36, 61, 0.9)',
-      backgroundColor: 'rgba(9, 15, 27, 0.66)',
+      borderColor: colors.outline,
+      backgroundColor: colors.surface,
       overflow: 'hidden',
     },
     row: {
@@ -311,10 +345,10 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       paddingHorizontal: 14,
       paddingVertical: 14,
       borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: 'rgba(30, 77, 107, 0.45)',
+      borderBottomColor: colors.outline,
     },
     rowPressed: {
-      backgroundColor: 'rgba(0, 229, 255, 0.06)',
+      backgroundColor: withAlpha(colors.primary, 0.06),
     },
     rowIcon: {
       width: 34,
@@ -323,13 +357,13 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       alignItems: 'center',
       justifyContent: 'center',
       marginRight: 12,
-      backgroundColor: 'rgba(0, 229, 255, 0.10)',
+      backgroundColor: withAlpha(colors.primary, 0.10),
       borderWidth: 1,
-      borderColor: 'rgba(0, 229, 255, 0.28)',
+      borderColor: withAlpha(colors.primary, 0.28),
     },
     rowIconDanger: {
-      backgroundColor: 'rgba(255, 77, 109, 0.10)',
-      borderColor: 'rgba(255, 77, 109, 0.35)',
+      backgroundColor: withAlpha(colors.error, 0.10),
+      borderColor: withAlpha(colors.error, 0.35),
     },
     rowGlyph: {
       color: colors.accent,
@@ -362,13 +396,13 @@ const makeStyles = ({ colors }: ResolvedTheme) =>
       height: 48,
       borderRadius: 16,
       borderWidth: 1,
-      borderColor: 'rgba(22, 36, 61, 0.9)',
-      backgroundColor: 'rgba(9, 15, 27, 0.66)',
+      borderColor: colors.outline,
+      backgroundColor: colors.surface,
       alignItems: 'center',
       justifyContent: 'center',
     },
     cancelPressed: {
-      backgroundColor: 'rgba(0, 229, 255, 0.07)',
+      backgroundColor: withAlpha(colors.primary, 0.07),
     },
     cancelText: {
       color: colors.subtext,

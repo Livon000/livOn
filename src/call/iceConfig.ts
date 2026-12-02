@@ -41,9 +41,49 @@ const STUN: IceServerConfig[] = [
   },
 ];
 
+/**
+ * Servers pinned at build time.
+ *
+ * TURN credentials must never be shipped in the bundle, so production uses the
+ * `turn-credentials` function, which reads the provider URL and secret from
+ * its own environment (Supabase Edge Function secrets). These variables exist
+ * for a self-hosted or test deployment that wants to pin a relay without the
+ * function; when they are absent the array is empty and nothing changes.
+ *
+ *   WEBRTC_STUN_URLS        comma-separated stun: URLs
+ *   WEBRTC_TURN_URL         comma-separated turn:/turns: URLs
+ *   WEBRTC_TURN_USERNAME    TURN username
+ *   WEBRTC_TURN_CREDENTIAL  TURN credential
+ */
+function envIceServers(): IceServerConfig[] {
+  try {
+    const env: Record<string, string | undefined> =
+      ((globalThis as any)?.process?.env as Record<string, string | undefined>) ?? {};
+    const split = (value?: string) =>
+      (value ?? '')
+        .split(',')
+        .map(part => part.trim())
+        .filter(Boolean);
+    const stun = split(env.WEBRTC_STUN_URLS);
+    const turn = split(env.WEBRTC_TURN_URL);
+    const out: IceServerConfig[] = [];
+    if (stun.length) out.push({ urls: stun });
+    if (turn.length) {
+      out.push({
+        urls: turn,
+        ...(env.WEBRTC_TURN_USERNAME ? { username: env.WEBRTC_TURN_USERNAME } : {}),
+        ...(env.WEBRTC_TURN_CREDENTIAL ? { credential: env.WEBRTC_TURN_CREDENTIAL } : {}),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 const TTL_MS = 10 * 60 * 1000;
 
-let servers: IceServerConfig[] = STUN;
+let servers: IceServerConfig[] = [...envIceServers(), ...STUN];
 let fetchedAt = 0;
 let inFlight: Promise<void> | null = null;
 
@@ -99,7 +139,9 @@ export async function refreshIceServers(force = false): Promise<void> {
         }
       }
 
-      servers = remote.length > 0 ? [...remote, ...STUN] : STUN;
+      // Build-time pins win, then freshly minted credentials, then public
+      // STUN. `currentIceServers` is what every new peer connection reads.
+      servers = [...envIceServers(), ...remote, ...STUN];
       fetchedAt = now;
       const relays = servers.filter(s => {
         const urls = Array.isArray(s.urls) ? s.urls : [s.urls];
